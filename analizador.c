@@ -1,0 +1,414 @@
+
+#include <ctype.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+/* Limites de almacenamiento utilizados por el analizador. */
+#define MAX_NOMBRE          512
+#define MAX_LINEA           8192
+#define MAX_DIAGNOSTICOS    2000
+#define MAX_CATEGORIA       48
+#define MAX_DESCRIPCION     512
+#define MAX_MENSAJE_GCC     1024
+#define MAX_RUTA_GCC        512
+
+/* Representa la severidad de un diagnostico. */
+typedef enum {
+    SEVERIDAD_ERROR,
+    SEVERIDAD_ADVERTENCIA
+} Severidad;
+
+/* Almacena la ubicacion y descripcion de una observacion. */
+typedef struct {
+    int linea;
+    int columna;
+    Severidad severidad;
+    char categoria[MAX_CATEGORIA];
+    char descripcion[MAX_DESCRIPCION];
+} Diagnostico;
+
+/* Conserva la ubicacion de un delimitador que aun no se ha cerrado. */
+typedef struct {
+    char simbolo;
+    int linea;
+    int columna;
+} Delimitador;
+
+/* Estado general del analisis propio. */
+static Diagnostico diagnosticos[MAX_DIAGNOSTICOS];
+static size_t total_diagnosticos = 0;
+
+static Delimitador pila_delimitadores[MAX_LINEA];
+static int cima_pila = -1;
+
+static int comentario_bloque_abierto = 0;
+static int linea_inicio_comentario = 0;
+static int columna_inicio_comentario = 0;
+
+
+/* --------------------------------------------------------------------------
+ * REGISTRO DE DIAGNOSTICOS
+ * -------------------------------------------------------------------------- */
+
+/*
+ * Registra una observacion en el arreglo central.
+ *
+ * linea y columna identifican la posicion del problema. La categoria permite
+ * distinguir su naturaleza y la descripcion proporciona una explicacion.
+ */
+static void registrar_diagnostico(
+    Severidad severidad,
+    int linea,
+    int columna,
+    const char *categoria,
+    const char *descripcion)
+{
+    Diagnostico *nuevo;
+
+    if (total_diagnosticos >= MAX_DIAGNOSTICOS) {
+        return;
+    }
+
+    nuevo = &diagnosticos[total_diagnosticos];
+
+    nuevo->linea = linea;
+    nuevo->columna = columna;
+    nuevo->severidad = severidad;
+
+    snprintf(nuevo->categoria, sizeof nuevo->categoria, "%s", categoria);
+    snprintf(nuevo->descripcion, sizeof nuevo->descripcion, "%s", descripcion);
+
+    total_diagnosticos++;
+}
+
+
+/* --------------------------------------------------------------------------
+ * RECONOCIMIENTO DE CARACTERES E IDENTIFICADORES
+ * -------------------------------------------------------------------------- */
+
+/* Determina si un caracter puede iniciar un identificador del lenguaje C. */
+static int es_inicio_identificador(char caracter)
+{
+    return isalpha((unsigned char)caracter) || caracter == '_';
+}
+
+/* Determina si un caracter puede continuar un identificador del lenguaje C. */
+static int es_parte_identificador(char caracter)
+{
+    return isalnum((unsigned char)caracter) || caracter == '_';
+}
+
+/*
+ * Reconoce las palabras reservadas de C11.
+ *
+ * Esta funcion se utiliza para identificar tokens del lenguaje; no intenta
+ * determinar por si sola si un identificador esta declarado correctamente.
+ */
+static int es_palabra_reservada(const char *palabra)
+{
+    static const char *const palabras[] = {
+        "auto", "break", "case", "char", "const", "continue",
+        "default", "do", "double", "else", "enum", "extern",
+        "float", "for", "goto", "if", "inline", "int", "long",
+        "register", "restrict", "return", "short", "signed",
+        "sizeof", "static", "struct", "switch", "typedef", "union",
+        "unsigned", "void", "volatile", "while", "_Alignas",
+        "_Alignof", "_Atomic", "_Bool", "_Complex", "_Generic",
+        "_Imaginary", "_Noreturn", "_Static_assert", "_Thread_local",
+        NULL
+    };
+
+    size_t indice;
+
+    for (indice = 0; palabras[indice] != NULL; indice++) {
+        if (strcmp(palabra, palabras[indice]) == 0) {
+            return 1;
+        }
+    }
+
+    return 0;
+}
+
+
+/* --------------------------------------------------------------------------
+ * ANALISIS DE DELIMITADORES
+ * -------------------------------------------------------------------------- */
+
+/* Inserta un parentesis, corchete o llave de apertura en la pila. */
+static void apilar_delimitador(char simbolo, int linea, int columna)
+{
+    if (cima_pila + 1 >= MAX_LINEA) {
+        registrar_diagnostico(
+            SEVERIDAD_ERROR, linea, columna, "LIMITE",
+            "Se excedio la capacidad de anidamiento de delimitadores.");
+        return;
+    }
+
+    cima_pila++;
+    pila_delimitadores[cima_pila].simbolo = simbolo;
+    pila_delimitadores[cima_pila].linea = linea;
+    pila_delimitadores[cima_pila].columna = columna;
+}
+
+/* Verifica que el simbolo de cierre corresponda con la ultima apertura. */
+static void cerrar_delimitador(char simbolo, int linea, int columna)
+{
+    char esperado;
+    char mensaje[MAX_DESCRIPCION];
+
+    if (cima_pila < 0) {
+        snprintf(
+            mensaje, sizeof mensaje,
+            "El simbolo '%c' no tiene una apertura correspondiente.",
+            simbolo);
+
+        registrar_diagnostico(
+            SEVERIDAD_ERROR, linea, columna, "SINTACTICO", mensaje);
+        return;
+    }
+
+    esperado = (simbolo == ')') ? '(' :
+               (simbolo == ']') ? '[' : '{';
+
+    if (pila_delimitadores[cima_pila].simbolo != esperado) {
+        snprintf(
+            mensaje, sizeof mensaje,
+            "Se encontro '%c', pero se esperaba el cierre de '%c' "
+            "abierto en la linea %d, columna %d.",
+            simbolo,
+            pila_delimitadores[cima_pila].simbolo,
+            pila_delimitadores[cima_pila].linea,
+            pila_delimitadores[cima_pila].columna);
+
+        registrar_diagnostico(
+            SEVERIDAD_ERROR, linea, columna, "SINTACTICO", mensaje);
+        return;
+    }
+
+    cima_pila--;
+}
+
+
+/* --------------------------------------------------------------------------
+ * ANALISIS LEXICO BASICO
+ * -------------------------------------------------------------------------- */
+
+/*
+ * Examina una linea del archivo fuente.
+ *
+ * Se omiten los comentarios y el contenido de cadenas y caracteres para
+ * evitar interpretar sus simbolos como delimitadores del codigo.
+ */
+static void analizar_linea(const char *texto, int numero_linea)
+{
+    size_t posicion = 0;
+    size_t longitud = strlen(texto);
+
+    while (posicion < longitud) {
+        char actual = texto[posicion];
+        int columna = (int)posicion + 1;
+
+        /* Continua dentro de un comentario de bloque ya iniciado. */
+        if (comentario_bloque_abierto) {
+            if (posicion + 1 < longitud &&
+                texto[posicion] == '*' &&
+                texto[posicion + 1] == '/') {
+                comentario_bloque_abierto = 0;
+                posicion += 2;
+            } else {
+                posicion++;
+            }
+            continue;
+        }
+
+        /* Los comentarios de una linea terminan el analisis de esta linea. */
+        if (posicion + 1 < longitud &&
+            texto[posicion] == '/' &&
+            texto[posicion + 1] == '/') {
+            break;
+        }
+
+        /* Registra el inicio de un comentario de bloque. */
+        if (posicion + 1 < longitud &&
+            texto[posicion] == '/' &&
+            texto[posicion + 1] == '*') {
+            comentario_bloque_abierto = 1;
+            linea_inicio_comentario = numero_linea;
+            columna_inicio_comentario = columna;
+            posicion += 2;
+            continue;
+        }
+
+        /*
+         * Omite cadenas y literales de caracter. Los caracteres precedidos
+         * por una barra invertida se consideran secuencias de escape.
+         */
+        if (actual == '"' || actual == '\'') {
+            char comilla = actual;
+            int cerrado = 0;
+
+            posicion++;
+
+            while (posicion < longitud) {
+                if (texto[posicion] == '\\') {
+                    posicion += (posicion + 1 < longitud) ? 2 : 1;
+                } else if (texto[posicion] == comilla) {
+                    posicion++;
+                    cerrado = 1;
+                    break;
+                } else if (texto[posicion] == '\n' ||
+                           texto[posicion] == '\r') {
+                    break;
+                } else {
+                    posicion++;
+                }
+            }
+
+            if (!cerrado) {
+                registrar_diagnostico(
+                    SEVERIDAD_ERROR,
+                    numero_linea,
+                    columna,
+                    "LEXICO",
+                    comilla == '"'
+                        ? "La cadena de texto no se cerro antes del fin de linea."
+                        : "El literal de caracter no se cerro correctamente.");
+            }
+
+            continue;
+        }
+
+        /* Consume identificadores completos para no revisar sus letras una a una. */
+        if (es_inicio_identificador(actual)) {
+            char palabra[256];
+            size_t indice = 0;
+
+            while (posicion < longitud &&
+                   es_parte_identificador(texto[posicion])) {
+                if (indice + 1 < sizeof palabra) {
+                    palabra[indice++] = texto[posicion];
+                }
+                posicion++;
+            }
+
+            palabra[indice] = '\0';
+            (void)es_palabra_reservada(palabra);
+            continue;
+        }
+
+        /* Registra aperturas y verifica los cierres de delimitadores. */
+        if (actual == '(' || actual == '[' || actual == '{') {
+            apilar_delimitador(actual, numero_linea, columna);
+        } else if (actual == ')' || actual == ']' || actual == '}') {
+            cerrar_delimitador(actual, numero_linea, columna);
+        } else if (!(isspace((unsigned char)actual) ||
+                     isdigit((unsigned char)actual) ||
+                     strchr("+-*/%=<>!&|^~?:.,;#\\", actual) != NULL)) {
+            char mensaje[128];
+
+            snprintf(
+                mensaje, sizeof mensaje,
+                "El caracter '%c' no esta contemplado por el analizador propio.",
+                actual);
+
+            registrar_diagnostico(
+                SEVERIDAD_ADVERTENCIA,
+                numero_linea,
+                columna,
+                "CARACTER",
+                mensaje);
+        }
+
+        posicion++;
+    }
+}
+
+
+/* Registra estructuras que permanecieron abiertas al finalizar el archivo. */
+static void finalizar_analisis_lexico(void)
+{
+    char mensaje[MAX_DESCRIPCION];
+
+    if (comentario_bloque_abierto) {
+        snprintf(
+            mensaje, sizeof mensaje,
+            "El comentario iniciado en la linea %d, columna %d, no fue cerrado.",
+            linea_inicio_comentario,
+            columna_inicio_comentario);
+
+        registrar_diagnostico(
+            SEVERIDAD_ERROR,
+            linea_inicio_comentario,
+            columna_inicio_comentario,
+            "LEXICO",
+            mensaje);
+    }
+
+    while (cima_pila >= 0) {
+        snprintf(
+            mensaje, sizeof mensaje,
+            "El delimitador '%c' abierto en la linea %d, columna %d, "
+            "no tiene un cierre correspondiente.",
+            pila_delimitadores[cima_pila].simbolo,
+            pila_delimitadores[cima_pila].linea,
+            pila_delimitadores[cima_pila].columna);
+
+        registrar_diagnostico(
+            SEVERIDAD_ERROR,
+            pila_delimitadores[cima_pila].linea,
+            pila_delimitadores[cima_pila].columna,
+            "SINTACTICO",
+            mensaje);
+
+        cima_pila--;
+    }
+}
+
+
+/* --------------------------------------------------------------------------
+ * PRESENTACION DE RESULTADOS
+ * -------------------------------------------------------------------------- */
+
+/* Imprime los diagnosticos encontrados por el analizador propio. */
+static void mostrar_resultados_propios(void)
+{
+    size_t indice;
+    int errores = 0;
+    int advertencias = 0;
+
+    printf("\n============================================================\n");
+    printf("             RESULTADOS DEL ANALISIS PROPIO\n");
+    printf("============================================================\n");
+
+    for (indice = 0; indice < total_diagnosticos; indice++) {
+        const Diagnostico *actual = &diagnosticos[indice];
+
+        printf("\n[%s] %s\n",
+               actual->severidad == SEVERIDAD_ERROR
+                   ? "ERROR" : "ADVERTENCIA",
+               actual->categoria);
+
+        printf("  Ubicacion    : linea %d, columna %d\n",
+               actual->linea, actual->columna);
+        printf("  Descripcion  : %s\n", actual->descripcion);
+
+        if (actual->severidad == SEVERIDAD_ERROR) {
+            errores++;
+        } else {
+            advertencias++;
+        }
+    }
+
+    if (total_diagnosticos == 0) {
+        printf("No se encontraron observaciones en las comprobaciones propias.\n");
+    }
+
+    printf("\nResumen del analisis propio:\n");
+    printf("  Errores      : %d\n", errores);
+    printf("  Advertencias : %d\n", advertencias);
+}
+
