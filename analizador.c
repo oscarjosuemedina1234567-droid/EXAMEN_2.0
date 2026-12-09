@@ -1,3 +1,4 @@
+
 #include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -48,7 +49,6 @@ static int comentario_bloque_abierto = 0;
 static int linea_inicio_comentario = 0;
 static int columna_inicio_comentario = 0;
 
-
 /* --------------------------------------------------------------------------
  * REGISTRO DE DIAGNOSTICOS
  * -------------------------------------------------------------------------- */
@@ -83,7 +83,6 @@ static void registrar_diagnostico(
 
     total_diagnosticos++;
 }
-
 
 /* --------------------------------------------------------------------------
  * RECONOCIMIENTO DE CARACTERES E IDENTIFICADORES
@@ -131,7 +130,6 @@ static int es_palabra_reservada(const char *palabra)
 
     return 0;
 }
-
 
 /* --------------------------------------------------------------------------
  * ANALISIS DE DELIMITADORES
@@ -190,7 +188,6 @@ static void cerrar_delimitador(char simbolo, int linea, int columna)
 
     cima_pila--;
 }
-
 
 /* --------------------------------------------------------------------------
  * ANALISIS LEXICO BASICO
@@ -326,7 +323,6 @@ static void analizar_linea(const char *texto, int numero_linea)
     }
 }
 
-
 /* Registra estructuras que permanecieron abiertas al finalizar el archivo. */
 static void finalizar_analisis_lexico(void)
 {
@@ -366,7 +362,6 @@ static void finalizar_analisis_lexico(void)
         cima_pila--;
     }
 }
-
 
 /* --------------------------------------------------------------------------
  * PRESENTACION DE RESULTADOS
@@ -409,5 +404,216 @@ static void mostrar_resultados_propios(void)
     printf("\nResumen del analisis propio:\n");
     printf("  Errores      : %d\n", errores);
     printf("  Advertencias : %d\n", advertencias);
+}
+
+/* --------------------------------------------------------------------------
+ * PARTE 8: EXPLICACION DE DIAGNOSTICOS E INTEGRACION CON GCC
+ * -------------------------------------------------------------------------- */
+
+/* Presenta una explicacion orientativa para diagnosticos frecuentes de GCC. */
+static void explicar_diagnostico_gcc(const char *mensaje)
+{
+    if (strstr(mensaje, "undeclared") != NULL ||
+        strstr(mensaje, "was not declared") != NULL) {
+        printf("  Orientacion  : Comprueba si el identificador fue declarado "
+               "y si esta escrito correctamente.\n");
+    } else if (strstr(mensaje, "unused variable") != NULL) {
+        printf("  Orientacion  : La variable fue declarada, pero no se utiliza. "
+               "Usala o elimina su declaracion si no es necesaria.\n");
+    } else if (strstr(mensaje, "redefinition") != NULL) {
+        printf("  Orientacion  : Revisa si declaraste mas de una vez el mismo "
+               "identificador dentro del mismo ambito.\n");
+    } else if (strstr(mensaje, "conflicting types") != NULL) {
+        printf("  Orientacion  : Verifica que las declaraciones de la funcion "
+               "o variable utilicen tipos compatibles.\n");
+    } else if (strstr(mensaje, "format") != NULL) {
+        printf("  Orientacion  : Compara los especificadores de formato de "
+               "printf/scanf con los tipos de datos utilizados.\n");
+    } else if (strstr(mensaje, "implicit declaration") != NULL) {
+        printf("  Orientacion  : Incluye la cabecera correspondiente o declara "
+               "la funcion antes de llamarla.\n");
+    } else if (strstr(mensaje, "expected") != NULL) {
+        printf("  Orientacion  : Revisa los simbolos y la estructura de la "
+               "instruccion cerca de la ubicacion indicada.\n");
+    } else {
+        printf("  Orientacion  : Consulta el mensaje original de GCC y revisa "
+               "el codigo de esa linea y las cercanas.\n");
+    }
+}
+
+/* --------------------------------------------------------------------------
+ * INTEGRACION CON GCC
+ * -------------------------------------------------------------------------- */
+
+/*
+ * Agrega un nombre de archivo a un comando de shell usando comillas simples.
+ * Las comillas simples internas se escapan para conservar el nombre completo.
+ */
+static int agregar_nombre_entre_comillas(
+    char *destino,
+    size_t capacidad,
+    size_t *usados,
+    const char *nombre)
+{
+    const char *caracter;
+
+    for (caracter = nombre; *caracter != '\0'; caracter++) {
+        if (*caracter == '\'') {
+            const char escape[] = "'\\''";
+            size_t longitud = sizeof escape - 1;
+
+            if (*usados + longitud >= capacidad) {
+                return 0;
+            }
+
+            memcpy(destino + *usados, escape, longitud);
+            *usados += longitud;
+        } else {
+            if (*usados + 1 >= capacidad) {
+                return 0;
+            }
+
+            destino[(*usados)++] = *caracter;
+        }
+    }
+
+    return 1;
+}
+
+/*
+ * Ejecuta GCC en modo de comprobacion sin generar un archivo ejecutable.
+ *
+ * Los mensajes de error se redirigen a un archivo temporal para poder
+ * clasificarlos y presentar su ubicacion y una orientacion en espanol.
+ */
+static int revisar_con_gcc(
+    const char *nombre,
+    int *errores_gcc,
+    int *advertencias_gcc)
+{
+    char comando[MAX_NOMBRE * 4 + 1024];
+    char archivo_log[MAX_RUTA_GCC];
+    char linea_salida[2048];
+    size_t usados;
+    FILE *log;
+    int estado;
+    int total_notas = 0;
+
+    *errores_gcc = 0;
+    *advertencias_gcc = 0;
+
+    snprintf(
+        archivo_log, sizeof archivo_log,
+        "/tmp/analizador_gcc_%ld.log", (long)getpid());
+
+    usados = (size_t)snprintf(
+        comando, sizeof comando,
+        "gcc -std=c11 -Wall -Wextra -Wpedantic "
+        "-fsyntax-only -fdiagnostics-color=never "
+        "-fno-diagnostics-show-caret ");
+
+    if (usados >= sizeof comando ||
+        !agregar_nombre_entre_comillas(
+            comando, sizeof comando, &usados, nombre)) {
+        fprintf(stderr, "Error: el nombre del archivo es demasiado largo.\n");
+        return -1;
+    }
+
+    if (usados + strlen(" 2> ") + strlen(archivo_log) + 1 >=
+        sizeof comando) {
+        fprintf(stderr, "Error: no hay espacio para construir el comando GCC.\n");
+        return -1;
+    }
+
+    snprintf(
+        comando + usados, sizeof comando - usados,
+        " 2> %s", archivo_log);
+
+    printf("\n============================================================\n");
+    printf("                 REVISION CON GCC\n");
+    printf("============================================================\n");
+
+    fflush(stdout);
+    estado = system(comando);
+
+    if (estado == -1) {
+        fprintf(stderr, "No fue posible iniciar el proceso de GCC.\n");
+        remove(archivo_log);
+        return -1;
+    }
+
+    log = fopen(archivo_log, "r");
+    if (log == NULL) {
+        fprintf(stderr, "No fue posible abrir el registro de diagnosticos de GCC.\n");
+        remove(archivo_log);
+        return -1;
+    }
+
+    while (fgets(linea_salida, sizeof linea_salida, log) != NULL) {
+        char archivo_diag[MAX_RUTA_GCC];
+        char tipo[32];
+        char mensaje[MAX_MENSAJE_GCC];
+        int linea = 0;
+        int columna = 0;
+        char *fin;
+
+        /*
+         * GCC suele emitir:
+         * archivo.c:linea:columna: error|warning|note: mensaje
+         */
+        if (sscanf(
+                linea_salida,
+                "%511[^:]:%d:%d: %31[^:]: %1023[^\n]",
+                archivo_diag, &linea, &columna, tipo, mensaje) == 5) {
+
+            fin = mensaje + strlen(mensaje);
+            while (fin > mensaje &&
+                   (fin[-1] == '\r' || fin[-1] == '\n')) {
+                *--fin = '\0';
+            }
+
+            if (strcmp(tipo, "note") == 0) {
+                printf("  Nota de GCC  : %s\n", mensaje);
+                total_notas++;
+                continue;
+            }
+
+            printf("\n[%s DEL COMPILADOR]\n",
+                   strcmp(tipo, "warning") == 0
+                       ? "ADVERTENCIA" : "ERROR");
+            printf("  Archivo      : %s\n", archivo_diag);
+            printf("  Ubicacion    : linea %d, columna %d\n", linea, columna);
+            printf("  Mensaje GCC  : %s\n", mensaje);
+            explicar_diagnostico_gcc(mensaje);
+
+            if (strcmp(tipo, "warning") == 0) {
+                (*advertencias_gcc)++;
+            } else if (strcmp(tipo, "error") == 0 ||
+                       strcmp(tipo, "fatal error") == 0) {
+                (*errores_gcc)++;
+            }
+        } else {
+            /* Conserva cualquier mensaje adicional que no siga el formato. */
+            printf("%s", linea_salida);
+        }
+    }
+
+    fclose(log);
+    remove(archivo_log);
+
+    printf("\nResumen de GCC:\n");
+    printf("  Errores      : %d\n", *errores_gcc);
+    printf("  Advertencias : %d\n", *advertencias_gcc);
+
+    if (*errores_gcc == 0 && *advertencias_gcc == 0 && total_notas == 0 &&
+        WIFEXITED(estado) && WEXITSTATUS(estado) == 0) {
+        printf("  Estado       : sin errores ni advertencias.\n");
+    }
+
+    if (!WIFEXITED(estado)) {
+        return -1;
+    }
+
+    return WEXITSTATUS(estado);
 }
 
