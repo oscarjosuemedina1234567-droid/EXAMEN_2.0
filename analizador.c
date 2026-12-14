@@ -1,3 +1,4 @@
+
 #include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -52,12 +53,7 @@ static int columna_inicio_comentario = 0;
  * REGISTRO DE DIAGNOSTICOS
  * -------------------------------------------------------------------------- */
 
-/*
- * Registra una observacion en el arreglo central.
- *
- * linea y columna identifican la posicion del problema. La categoria permite
- * distinguir su naturaleza y la descripcion proporciona una explicacion.
- */
+/* Registra una observacion en el arreglo central. */
 static void registrar_diagnostico(
     Severidad severidad,
     int linea,
@@ -87,24 +83,17 @@ static void registrar_diagnostico(
  * RECONOCIMIENTO DE CARACTERES E IDENTIFICADORES
  * -------------------------------------------------------------------------- */
 
-/* Determina si un caracter puede iniciar un identificador del lenguaje C. */
 static int es_inicio_identificador(char caracter)
 {
     return isalpha((unsigned char)caracter) || caracter == '_';
 }
 
-/* Determina si un caracter puede continuar un identificador del lenguaje C. */
 static int es_parte_identificador(char caracter)
 {
     return isalnum((unsigned char)caracter) || caracter == '_';
 }
 
-/*
- * Reconoce las palabras reservadas de C11.
- *
- * Esta funcion se utiliza para identificar tokens del lenguaje; no intenta
- * determinar por si sola si un identificador esta declarado correctamente.
- */
+/* Reconoce las palabras reservadas de C11. */
 static int es_palabra_reservada(const char *palabra)
 {
     static const char *const palabras[] = {
@@ -134,7 +123,6 @@ static int es_palabra_reservada(const char *palabra)
  * ANALISIS DE DELIMITADORES
  * -------------------------------------------------------------------------- */
 
-/* Inserta un parentesis, corchete o llave de apertura en la pila. */
 static void apilar_delimitador(char simbolo, int linea, int columna)
 {
     if (cima_pila + 1 >= MAX_LINEA) {
@@ -150,7 +138,6 @@ static void apilar_delimitador(char simbolo, int linea, int columna)
     pila_delimitadores[cima_pila].columna = columna;
 }
 
-/* Verifica que el simbolo de cierre corresponda con la ultima apertura. */
 static void cerrar_delimitador(char simbolo, int linea, int columna)
 {
     char esperado;
@@ -192,12 +179,7 @@ static void cerrar_delimitador(char simbolo, int linea, int columna)
  * ANALISIS LEXICO BASICO
  * -------------------------------------------------------------------------- */
 
-/*
- * Examina una linea del archivo fuente.
- *
- * Se omiten los comentarios y el contenido de cadenas y caracteres para
- * evitar interpretar sus simbolos como delimitadores del codigo.
- */
+/* Examina una linea del archivo fuente. */
 static void analizar_linea(const char *texto, int numero_linea)
 {
     size_t posicion = 0;
@@ -207,7 +189,6 @@ static void analizar_linea(const char *texto, int numero_linea)
         char actual = texto[posicion];
         int columna = (int)posicion + 1;
 
-        /* Continua dentro de un comentario de bloque ya iniciado. */
         if (comentario_bloque_abierto) {
             if (posicion + 1 < longitud &&
                 texto[posicion] == '*' &&
@@ -220,14 +201,12 @@ static void analizar_linea(const char *texto, int numero_linea)
             continue;
         }
 
-        /* Los comentarios de una linea terminan el analisis de esta linea. */
         if (posicion + 1 < longitud &&
             texto[posicion] == '/' &&
             texto[posicion + 1] == '/') {
             break;
         }
 
-        /* Registra el inicio de un comentario de bloque. */
         if (posicion + 1 < longitud &&
             texto[posicion] == '/' &&
             texto[posicion + 1] == '*') {
@@ -238,10 +217,6 @@ static void analizar_linea(const char *texto, int numero_linea)
             continue;
         }
 
-        /*
-         * Omite cadenas y literales de caracter. Los caracteres precedidos
-         * por una barra invertida se consideran secuencias de escape.
-         */
         if (actual == '"' || actual == '\'') {
             char comilla = actual;
             int cerrado = 0;
@@ -277,7 +252,6 @@ static void analizar_linea(const char *texto, int numero_linea)
             continue;
         }
 
-        /* Consume identificadores completos para no revisar sus letras una a una. */
         if (es_inicio_identificador(actual)) {
             char palabra[256];
             size_t indice = 0;
@@ -295,7 +269,6 @@ static void analizar_linea(const char *texto, int numero_linea)
             continue;
         }
 
-        /* Registra aperturas y verifica los cierres de delimitadores. */
         if (actual == '(' || actual == '[' || actual == '{') {
             apilar_delimitador(actual, numero_linea, columna);
         } else if (actual == ')' || actual == ']' || actual == '}') {
@@ -363,10 +336,83 @@ static void finalizar_analisis_lexico(void)
 }
 
 /* --------------------------------------------------------------------------
+ * NUEVA FUNCIONALIDAD: CONTROL DE LINEAS LARGAS
+ * -------------------------------------------------------------------------- */
+
+/*
+ * Lee el resto de una linea cuando supera la capacidad del buffer.
+ * Devuelve 1 si se encontro un exceso de longitud y 0 si la linea estaba
+ * completa dentro del limite permitido.
+ */
+static int descartar_resto_linea(FILE *archivo, int primer_caracter)
+{
+    int caracter = primer_caracter;
+
+    while (caracter != '\n' && caracter != EOF) {
+        caracter = fgetc(archivo);
+    }
+
+    return 1;
+}
+
+/*
+ * Comprueba si una linea fue leida completamente.
+ *
+ * Si el buffer se llena, se consulta un caracter adicional para distinguir
+ * entre una linea exactamente al limite y una linea demasiado larga.
+ */
+static int comprobar_longitud_linea(
+    FILE *archivo,
+    const char *texto,
+    int numero_linea)
+{
+    size_t longitud = strlen(texto);
+    int siguiente;
+
+    if (longitud == 0 || texto[longitud - 1] == '\n') {
+        return 0;
+    }
+
+    siguiente = fgetc(archivo);
+
+    /* EOF significa que era la ultima linea y estaba completa. */
+    if (siguiente == EOF) {
+        return 0;
+    }
+
+    /* Acepta una linea cuyo salto de linea quedo fuera del buffer. */
+    if (siguiente == '\n') {
+        return 0;
+    }
+
+    /* Tambien contempla archivos con terminacion CRLF. */
+    if (siguiente == '\r') {
+        int despues = fgetc(archivo);
+
+        if (despues == '\n' || despues == EOF) {
+            return 0;
+        }
+
+        descartar_resto_linea(archivo, despues);
+    } else {
+        descartar_resto_linea(archivo, siguiente);
+    }
+
+    registrar_diagnostico(
+        SEVERIDAD_ERROR,
+        numero_linea,
+        MAX_LINEA,
+        "LECTURA",
+        "La linea supera la capacidad maxima de lectura. "
+        "No se analizo su contenido para evitar resultados incompletos.");
+
+    return 1;
+}
+
+/* --------------------------------------------------------------------------
  * PRESENTACION DE RESULTADOS
  * -------------------------------------------------------------------------- */
 
-/* Imprime los diagnosticos encontrados por el analizador propio. */
 static void mostrar_resultados_propios(void)
 {
     size_t indice;
@@ -440,10 +486,6 @@ static void explicar_diagnostico_gcc(const char *mensaje)
  * INTEGRACION CON GCC
  * -------------------------------------------------------------------------- */
 
-/*
- * Agrega un nombre de archivo a un comando de shell usando comillas simples.
- * Las comillas simples internas se escapan para conservar el nombre completo.
- */
 static int agregar_nombre_entre_comillas(
     char *destino,
     size_t capacidad,
@@ -475,12 +517,7 @@ static int agregar_nombre_entre_comillas(
     return 1;
 }
 
-/*
- * Ejecuta GCC en modo de comprobacion sin generar un archivo ejecutable.
- *
- * Los mensajes de error se redirigen a un archivo temporal para poder
- * clasificarlos y presentar su ubicacion y una orientacion en espanol.
- */
+/* Ejecuta GCC en modo de comprobacion sin generar un ejecutable. */
 static int revisar_con_gcc(
     const char *nombre,
     int *errores_gcc,
@@ -552,10 +589,6 @@ static int revisar_con_gcc(
         int columna = 0;
         char *fin;
 
-        /*
-         * GCC suele emitir:
-         * archivo.c:linea:columna: error|warning|note: mensaje
-         */
         if (sscanf(
                 linea_salida,
                 "%511[^:]:%d:%d: %31[^:]: %1023[^\n]",
@@ -588,7 +621,6 @@ static int revisar_con_gcc(
                 (*errores_gcc)++;
             }
         } else {
-            /* Conserva cualquier mensaje adicional que no siga el formato. */
             printf("%s", linea_salida);
         }
     }
@@ -616,7 +648,6 @@ static int revisar_con_gcc(
  * RESUMEN GENERAL
  * -------------------------------------------------------------------------- */
 
-/* Cuenta y presenta el resultado combinado de ambos mecanismos. */
 static int mostrar_resumen_final(
     int errores_gcc,
     int advertencias_gcc,
@@ -673,10 +704,6 @@ static int mostrar_resumen_final(
  * VALIDACION DEL ARCHIVO DE ENTRADA
  * -------------------------------------------------------------------------- */
 
-/*
- * Comprueba que el nombre del archivo tenga la extension .c.
- * La comparacion no distingue entre mayusculas y minusculas.
- */
 static int validar_extension_c(const char *nombre)
 {
     const char *punto;
@@ -685,17 +712,14 @@ static int validar_extension_c(const char *nombre)
     punto = strrchr(nombre, '.');
     separador = strrchr(nombre, '/');
 
-    /* Verifica que exista un punto en el nombre del archivo. */
     if (punto == NULL) {
         return 0;
     }
 
-    /* Evita considerar puntos pertenecientes a las carpetas. */
     if (separador != NULL && punto < separador) {
         return 0;
     }
 
-    /* Comprueba que la extension sea exactamente .c o .C. */
     if (punto[1] == '\0' || punto[2] != '\0') {
         return 0;
     }
@@ -728,7 +752,6 @@ int main(void)
         return EXIT_FAILURE;
     }
 
-    /* Elimina el salto de linea y el retorno de carro, si existen. */
     nombre[strcspn(nombre, "\r\n")] = '\0';
 
     if (nombre[0] == '\0') {
@@ -736,7 +759,6 @@ int main(void)
         return EXIT_FAILURE;
     }
 
-    /* Comprueba que el archivo seleccionado sea de codigo fuente C. */
     if (!validar_extension_c(nombre)) {
         fprintf(
             stderr,
@@ -755,9 +777,24 @@ int main(void)
     printf("\nArchivo seleccionado: %s\n", nombre);
     printf("Iniciando comprobaciones lexicas y estructurales...\n");
 
-    /* Lee el archivo y envia cada linea al analizador propio. */
+    /*
+     * Lee cada linea y verifica que no exceda la capacidad del buffer.
+     * Las lineas demasiado largas se descartan y se registran como errores.
+     */
     while (fgets(texto, sizeof texto, archivo) != NULL) {
         numero_linea++;
+
+        if (comprobar_longitud_linea(
+                archivo, texto, numero_linea)) {
+            if (ferror(archivo)) {
+                fprintf(stderr, "Error: problema al leer una linea extensa.\n");
+                fclose(archivo);
+                return EXIT_FAILURE;
+            }
+
+            continue;
+        }
+
         analizar_linea(texto, numero_linea);
     }
 
@@ -769,12 +806,10 @@ int main(void)
 
     fclose(archivo);
 
-    /* Revisa comentarios y delimitadores que quedaron abiertos. */
     finalizar_analisis_lexico();
 
     mostrar_resultados_propios();
 
-    /* GCC complementa las comprobaciones propias del programa. */
     resultado_gcc = revisar_con_gcc(
         nombre, &errores_gcc, &advertencias_gcc);
 
@@ -783,3 +818,4 @@ int main(void)
 
     return resultado_final;
 }
+
