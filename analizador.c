@@ -1,27 +1,3 @@
-/*
- * ============================================================================
- * PROYECTO : Analizador de codigo fuente en C
- * ESTANDAR : C11
- *
- * DESCRIPCION
- * ------------
- * Herramienta educativa que examina un archivo fuente de C mediante:
- *
- * 1. Analisis propio de comentarios, literales y delimitadores.
- * 2. Revision de sintaxis mediante GCC.
- * 3. Estadisticas generales del archivo.
- * 4. Medicion de caracteres y longitud de lineas.
- * 5. Conteo de espacios en blanco y tabulaciones.
- *
- * COMPILACION
- * -----------
- * gcc -std=c11 -Wall -Wextra -Wpedantic analizador.c -o analizador
- *
- * EJECUCION
- * ---------
- * ./analizador
- * ============================================================================
- */
 
 #include <ctype.h>
 #include <stdio.h>
@@ -36,12 +12,10 @@
 #define MAX_DIAGNOSTICOS    2000
 #define MAX_CATEGORIA       48
 #define MAX_DESCRIPCION     512
-#define MAX_MENSAJE_GCC     1024
-#define MAX_RUTA_GCC        512
 
 typedef enum {
-    SEVERIDAD_ERROR,
-    SEVERIDAD_ADVERTENCIA
+    ERROR,
+    ADVERTENCIA
 } Severidad;
 
 typedef struct {
@@ -59,782 +33,447 @@ typedef struct {
 } Delimitador;
 
 static Diagnostico diagnosticos[MAX_DIAGNOSTICOS];
-static size_t total_diagnosticos = 0;
+static int total_diagnosticos = 0;
 
-static Delimitador pila_delimitadores[MAX_LINEA];
-static int cima_pila = -1;
+static Delimitador pila[8192];
+static int cima = -1;
 
-static int comentario_bloque_abierto = 0;
-static int linea_inicio_comentario = 0;
-static int columna_inicio_comentario = 0;
-
-/* --------------------------------------------------------------------------
- * REGISTRO DE DIAGNOSTICOS
- * -------------------------------------------------------------------------- */
+static int dentro_comentario_bloque = 0;
+static int comentario_sin_cerrar = 0;
 
 static void registrar_diagnostico(
-    Severidad severidad,
     int linea,
     int columna,
+    Severidad severidad,
     const char *categoria,
-    const char *descripcion)
-{
-    Diagnostico *nuevo;
-
+    const char *descripcion
+) {
     if (total_diagnosticos >= MAX_DIAGNOSTICOS) {
         return;
     }
 
-    nuevo = &diagnosticos[total_diagnosticos];
+    Diagnostico *d = &diagnosticos[total_diagnosticos++];
 
-    nuevo->linea = linea;
-    nuevo->columna = columna;
-    nuevo->severidad = severidad;
+    d->linea = linea;
+    d->columna = columna;
+    d->severidad = severidad;
 
-    snprintf(nuevo->categoria, sizeof nuevo->categoria, "%s", categoria);
-    snprintf(nuevo->descripcion, sizeof nuevo->descripcion, "%s", descripcion);
-
-    total_diagnosticos++;
+    snprintf(d->categoria, MAX_CATEGORIA, "%s", categoria);
+    snprintf(d->descripcion, MAX_DESCRIPCION, "%s", descripcion);
 }
 
-/* --------------------------------------------------------------------------
- * RECONOCIMIENTO DE CARACTERES E IDENTIFICADORES
- * -------------------------------------------------------------------------- */
-
-static int es_inicio_identificador(char caracter)
-{
-    return isalpha((unsigned char)caracter) || caracter == '_';
-}
-
-static int es_parte_identificador(char caracter)
-{
-    return isalnum((unsigned char)caracter) || caracter == '_';
-}
-
-static int es_palabra_reservada(const char *palabra)
-{
-    static const char *const palabras[] = {
-        "auto", "break", "case", "char", "const", "continue",
-        "default", "do", "double", "else", "enum", "extern",
-        "float", "for", "goto", "if", "inline", "int", "long",
-        "register", "restrict", "return", "short", "signed",
-        "sizeof", "static", "struct", "switch", "typedef", "union",
-        "unsigned", "void", "volatile", "while", "_Alignas",
-        "_Alignof", "_Atomic", "_Bool", "_Complex", "_Generic",
-        "_Imaginary", "_Noreturn", "_Static_assert", "_Thread_local",
-        NULL
-    };
-
-    size_t indice;
-
-    for (indice = 0; palabras[indice] != NULL; indice++) {
-        if (strcmp(palabra, palabras[indice]) == 0) {
-            return 1;
-        }
-    }
-
-    return 0;
-}
-
-/* --------------------------------------------------------------------------
- * ANALISIS DE DELIMITADORES
- * -------------------------------------------------------------------------- */
-
-static void apilar_delimitador(char simbolo, int linea, int columna)
-{
-    if (cima_pila + 1 >= MAX_LINEA) {
-        registrar_diagnostico(
-            SEVERIDAD_ERROR, linea, columna, "LIMITE",
-            "Se excedio la capacidad de anidamiento de delimitadores.");
-        return;
-    }
-
-    cima_pila++;
-    pila_delimitadores[cima_pila].simbolo = simbolo;
-    pila_delimitadores[cima_pila].linea = linea;
-    pila_delimitadores[cima_pila].columna = columna;
-}
-
-static void cerrar_delimitador(char simbolo, int linea, int columna)
-{
-    char esperado;
-    char mensaje[MAX_DESCRIPCION];
-
-    if (cima_pila < 0) {
-        snprintf(
-            mensaje, sizeof mensaje,
-            "El simbolo '%c' no tiene una apertura correspondiente.",
-            simbolo);
-
-        registrar_diagnostico(
-            SEVERIDAD_ERROR, linea, columna, "SINTACTICO", mensaje);
-        return;
-    }
-
-    esperado = (simbolo == ')') ? '(' :
-               (simbolo == ']') ? '[' : '{';
-
-    if (pila_delimitadores[cima_pila].simbolo != esperado) {
-        snprintf(
-            mensaje, sizeof mensaje,
-            "Se encontro '%c', pero se esperaba el cierre de '%c' "
-            "abierto en la linea %d, columna %d.",
-            simbolo,
-            pila_delimitadores[cima_pila].simbolo,
-            pila_delimitadores[cima_pila].linea,
-            pila_delimitadores[cima_pila].columna);
-
-        registrar_diagnostico(
-            SEVERIDAD_ERROR, linea, columna, "SINTACTICO", mensaje);
-        return;
-    }
-
-    cima_pila--;
-}
-
-/* --------------------------------------------------------------------------
- * ANALISIS LEXICO BASICO
- * -------------------------------------------------------------------------- */
-
-static void analizar_linea(const char *texto, int numero_linea)
-{
-    size_t posicion = 0;
-    size_t longitud = strlen(texto);
-
-    while (posicion < longitud) {
-        char actual = texto[posicion];
-        int columna = (int)posicion + 1;
-
-        if (comentario_bloque_abierto) {
-            if (posicion + 1 < longitud &&
-                texto[posicion] == '*' &&
-                texto[posicion + 1] == '/') {
-                comentario_bloque_abierto = 0;
-                posicion += 2;
-            } else {
-                posicion++;
-            }
-            continue;
-        }
-
-        if (posicion + 1 < longitud &&
-            texto[posicion] == '/' &&
-            texto[posicion + 1] == '/') {
-            break;
-        }
-
-        if (posicion + 1 < longitud &&
-            texto[posicion] == '/' &&
-            texto[posicion + 1] == '*') {
-            comentario_bloque_abierto = 1;
-            linea_inicio_comentario = numero_linea;
-            columna_inicio_comentario = columna;
-            posicion += 2;
-            continue;
-        }
-
-        if (actual == '"' || actual == '\'') {
-            char comilla = actual;
-            int cerrado = 0;
-
-            posicion++;
-
-            while (posicion < longitud) {
-                if (texto[posicion] == '\\') {
-                    posicion += (posicion + 1 < longitud) ? 2 : 1;
-                } else if (texto[posicion] == comilla) {
-                    posicion++;
-                    cerrado = 1;
-                    break;
-                } else if (texto[posicion] == '\n' ||
-                           texto[posicion] == '\r') {
-                    break;
-                } else {
-                    posicion++;
-                }
-            }
-
-            if (!cerrado) {
-                registrar_diagnostico(
-                    SEVERIDAD_ERROR,
-                    numero_linea,
-                    columna,
-                    "LEXICO",
-                    comilla == '"'
-                        ? "La cadena de texto no se cerro antes del fin de linea."
-                        : "El literal de caracter no se cerro correctamente.");
-            }
-
-            continue;
-        }
-
-        if (es_inicio_identificador(actual)) {
-            char palabra[256];
-            size_t indice = 0;
-
-            while (posicion < longitud &&
-                   es_parte_identificador(texto[posicion])) {
-                if (indice + 1 < sizeof palabra) {
-                    palabra[indice++] = texto[posicion];
-                }
-                posicion++;
-            }
-
-            palabra[indice] = '\0';
-            (void)es_palabra_reservada(palabra);
-            continue;
-        }
-
-        if (actual == '(' || actual == '[' || actual == '{') {
-            apilar_delimitador(actual, numero_linea, columna);
-        } else if (actual == ')' || actual == ']' || actual == '}') {
-            cerrar_delimitador(actual, numero_linea, columna);
-        } else if (!(isspace((unsigned char)actual) ||
-                     isdigit((unsigned char)actual) ||
-                     strchr("+-*/%=<>!&|^~?:.,;#\\", actual) != NULL)) {
-            char mensaje[128];
-
-            snprintf(
-                mensaje, sizeof mensaje,
-                "El caracter '%c' no esta contemplado por el analizador propio.",
-                actual);
-
-            registrar_diagnostico(
-                SEVERIDAD_ADVERTENCIA,
-                numero_linea,
-                columna,
-                "CARACTER",
-                mensaje);
-        }
-
-        posicion++;
-    }
-}
-
-static void finalizar_analisis_lexico(void)
-{
-    char mensaje[MAX_DESCRIPCION];
-
-    if (comentario_bloque_abierto) {
-        snprintf(
-            mensaje, sizeof mensaje,
-            "El comentario iniciado en la linea %d, columna %d, no fue cerrado.",
-            linea_inicio_comentario,
-            columna_inicio_comentario);
-
-        registrar_diagnostico(
-            SEVERIDAD_ERROR,
-            linea_inicio_comentario,
-            columna_inicio_comentario,
-            "LEXICO",
-            mensaje);
-    }
-
-    while (cima_pila >= 0) {
-        snprintf(
-            mensaje, sizeof mensaje,
-            "El delimitador '%c' abierto en la linea %d, columna %d, "
-            "no tiene un cierre correspondiente.",
-            pila_delimitadores[cima_pila].simbolo,
-            pila_delimitadores[cima_pila].linea,
-            pila_delimitadores[cima_pila].columna);
-
-        registrar_diagnostico(
-            SEVERIDAD_ERROR,
-            pila_delimitadores[cima_pila].linea,
-            pila_delimitadores[cima_pila].columna,
-            "SINTACTICO",
-            mensaje);
-
-        cima_pila--;
-    }
-}
-
-/* --------------------------------------------------------------------------
- * ESTADISTICAS DEL ARCHIVO - PARTE 15
- * -------------------------------------------------------------------------- */
-
-static int es_linea_vacia(const char *texto)
-{
-    size_t posicion;
-
-    for (posicion = 0; texto[posicion] != '\0'; posicion++) {
-        if (!isspace((unsigned char)texto[posicion])) {
+static int es_linea_vacia(const char *texto) {
+    while (*texto != '\0') {
+        if (!isspace((unsigned char)*texto)) {
             return 0;
         }
+        texto++;
     }
 
     return 1;
 }
 
-/* --------------------------------------------------------------------------
- * MEDICION DE CARACTERES Y LONGITUD DE LINEAS - PARTE 16
- * -------------------------------------------------------------------------- */
+static int contar_caracteres_linea(const char *texto) {
+    int contador = 0;
 
-static int contar_caracteres_linea(const char *texto)
-{
-    size_t longitud = strlen(texto);
-
-    while (longitud > 0 &&
-           (texto[longitud - 1] == '\n' ||
-            texto[longitud - 1] == '\r')) {
-        longitud--;
+    while (texto[contador] != '\0' && texto[contador] != '\n') {
+        contador++;
     }
 
-    return (int)longitud;
+    return contador;
 }
 
-static void mostrar_metricas_adicionales(
-    long long caracteres_totales,
-    int longitud_linea_maxima,
-    int numero_linea_maxima)
-{
-    printf("\n============================================================\n");
-    printf("             METRICAS ADICIONALES DEL ARCHIVO\n");
-    printf("============================================================\n");
-
-    printf("Caracteres totales       : %lld\n", caracteres_totales);
-    printf("Longitud de linea maxima : %d caracteres\n",
-           longitud_linea_maxima);
-
-    if (numero_linea_maxima > 0) {
-        printf("Linea mas extensa        : %d\n", numero_linea_maxima);
-    } else {
-        printf("Linea mas extensa        : No disponible\n");
-    }
-
-    printf("------------------------------------------------------------\n");
-    printf("Medicion completada correctamente.\n");
-}
-
-/* --------------------------------------------------------------------------
- * CONTEO DE ESPACIOS Y TABULACIONES - PARTE 17
- * -------------------------------------------------------------------------- */
-
-/*
- * Recorre una linea y contabiliza los espacios y tabulaciones.
- *
- * Los caracteres de salto de linea no se consideran en estas cantidades.
- */
 static void contar_espacios_y_tabulaciones(
     const char *texto,
     long long *total_espacios,
-    long long *total_tab)
-{
-    size_t posicion;
-
-    for (posicion = 0; texto[posicion] != '\0'; posicion++) {
-        if (texto[posicion] == ' ') {
+    long long *total_tab
+) {
+    for (int i = 0; texto[i] != '\0'; i++) {
+        if (texto[i] == ' ') {
             (*total_espacios)++;
-        } else if (texto[posicion] == '\t') {
+        } else if (texto[i] == '\t') {
             (*total_tab)++;
         }
     }
 }
 
-/* Presenta las cantidades de espacios y tabulaciones encontradas. */
-static void mostrar_espacios_y_tab(
-    long long total_espacios,
-    long long total_tab)
-{
-    printf("\n============================================================\n");
-    printf("          DISTRIBUCION DE ESPACIOS EN BLANCO\n");
-    printf("============================================================\n");
+/* Nueva función de la Parte 18. */
+static int analizar_comentarios(
+    const char *texto,
+    int *dentro_bloque
+) {
+    int encontro_comentario = 0;
+    int dentro_cadena = 0;
+    int dentro_caracter = 0;
+    int escape = 0;
 
-    printf("Espacios encontrados      : %lld\n", total_espacios);
-    printf("Tabulaciones encontradas  : %lld\n", total_tab);
+    for (int i = 0; texto[i] != '\0'; i++) {
+        char actual = texto[i];
+        char siguiente = texto[i + 1];
 
-    printf("------------------------------------------------------------\n");
-    printf("Conteo de espacios completado correctamente.\n");
+        if (*dentro_bloque) {
+            encontro_comentario = 1;
+
+            if (actual == '*' && siguiente == '/') {
+                *dentro_bloque = 0;
+                i++;
+            }
+
+            continue;
+        }
+
+        if (escape) {
+            escape = 0;
+            continue;
+        }
+
+        if ((dentro_cadena || dentro_caracter) && actual == '\\') {
+            escape = 1;
+            continue;
+        }
+
+        if (!dentro_caracter && actual == '"') {
+            dentro_cadena = !dentro_cadena;
+            continue;
+        }
+
+        if (!dentro_cadena && actual == '\'') {
+            dentro_caracter = !dentro_caracter;
+            continue;
+        }
+
+        if (dentro_cadena || dentro_caracter) {
+            continue;
+        }
+
+        if (actual == '/' && siguiente == '/') {
+            encontro_comentario = 1;
+            break;
+        }
+
+        if (actual == '/' && siguiente == '*') {
+            encontro_comentario = 1;
+            *dentro_bloque = 1;
+            i++;
+        }
+    }
+
+    return encontro_comentario;
 }
 
-/* --------------------------------------------------------------------------
- * ESTADISTICAS GENERALES DEL ARCHIVO
- * -------------------------------------------------------------------------- */
+static void apilar_delimitador(
+    char simbolo,
+    int linea,
+    int columna
+) {
+    if (cima >= 8191) {
+        registrar_diagnostico(
+            linea, columna, ERROR,
+            "Delimitadores",
+            "Se alcanzo el limite de delimitadores."
+        );
+        return;
+    }
 
-static void mostrar_estadisticas_archivo(
-    int lineas_totales,
-    int lineas_vacias,
-    int lineas_con_contenido)
-{
-    printf("\n============================================================\n");
-    printf("              ESTADISTICAS DEL ARCHIVO\n");
-    printf("============================================================\n");
+    cima++;
+    pila[cima].simbolo = simbolo;
+    pila[cima].linea = linea;
+    pila[cima].columna = columna;
+}
 
-    printf("Lineas totales          : %d\n", lineas_totales);
-    printf("Lineas con contenido   : %d\n", lineas_con_contenido);
-    printf("Lineas vacias           : %d\n", lineas_vacias);
+static void cerrar_delimitador(
+    char simbolo,
+    int linea,
+    int columna
+) {
+    char esperado;
 
-    printf("------------------------------------------------------------\n");
+    if (cima < 0) {
+        registrar_diagnostico(
+            linea, columna, ERROR,
+            "Delimitadores",
+            "Se encontro un cierre sin apertura correspondiente."
+        );
+        return;
+    }
 
-    if (lineas_totales == 0) {
-        printf("El archivo no contiene lineas.\n");
+    if (simbolo == ')') {
+        esperado = '(';
+    } else if (simbolo == '}') {
+        esperado = '{';
     } else {
-        printf("Estadisticas generadas correctamente.\n");
+        esperado = '[';
+    }
+
+    if (pila[cima].simbolo != esperado) {
+        registrar_diagnostico(
+            linea, columna, ERROR,
+            "Delimitadores",
+            "Los delimitadores no coinciden."
+        );
+        return;
+    }
+
+    cima--;
+}
+
+static void analizar_linea(
+    const char *texto,
+    int numero_linea
+) {
+    int dentro_cadena = 0;
+    int dentro_caracter = 0;
+    int escape = 0;
+
+    for (int i = 0; texto[i] != '\0'; i++) {
+        char actual = texto[i];
+        char siguiente = texto[i + 1];
+
+        if (dentro_comentario_bloque) {
+            if (actual == '*' && siguiente == '/') {
+                dentro_comentario_bloque = 0;
+                i++;
+            }
+            continue;
+        }
+
+        if (escape) {
+            escape = 0;
+            continue;
+        }
+
+        if ((dentro_cadena || dentro_caracter) && actual == '\\') {
+            escape = 1;
+            continue;
+        }
+
+        if (!dentro_caracter && actual == '"') {
+            dentro_cadena = !dentro_cadena;
+            continue;
+        }
+
+        if (!dentro_cadena && actual == '\'') {
+            dentro_caracter = !dentro_caracter;
+            continue;
+        }
+
+        if (dentro_cadena || dentro_caracter) {
+            continue;
+        }
+
+        if (actual == '/' && siguiente == '/') {
+            break;
+        }
+
+        if (actual == '/' && siguiente == '*') {
+            dentro_comentario_bloque = 1;
+            i++;
+            continue;
+        }
+
+        if (actual == '(' || actual == '{' || actual == '[') {
+            apilar_delimitador(actual, numero_linea, i + 1);
+        } else if (actual == ')' || actual == '}' || actual == ']') {
+            cerrar_delimitador(actual, numero_linea, i + 1);
+        }
     }
 }
 
-/* --------------------------------------------------------------------------
- * PRESENTACION DE RESULTADOS
- * -------------------------------------------------------------------------- */
+static void finalizar_analisis_lexico(int ultima_linea) {
+    if (dentro_comentario_bloque) {
+        registrar_diagnostico(
+            ultima_linea, 1, ERROR,
+            "Comentarios",
+            "Existe un comentario de bloque sin cerrar."
+        );
+    }
 
-static void mostrar_resultados_propios(void)
-{
-    size_t indice;
+    while (cima >= 0) {
+        registrar_diagnostico(
+            pila[cima].linea,
+            pila[cima].columna,
+            ERROR,
+            "Delimitadores",
+            "Existe un delimitador de apertura sin cerrar."
+        );
+
+        cima--;
+    }
+}
+
+static void mostrar_estadisticas_archivo(
+    int lineas,
+    int vacias,
+    int contenido
+) {
+    printf("\n========== ESTADISTICAS DEL ARCHIVO ==========\n");
+    printf("Total de lineas:             %d\n", lineas);
+    printf("Lineas vacias:               %d\n", vacias);
+    printf("Lineas con contenido:        %d\n", contenido);
+}
+
+static void mostrar_metricas_adicionales(
+    long long caracteres,
+    int longitud_maxima,
+    int linea_maxima
+) {
+    printf("\n========== METRICAS ADICIONALES ==============\n");
+    printf("Total de caracteres:         %lld\n", caracteres);
+    printf("Longitud maxima de linea:    %d\n", longitud_maxima);
+    printf("Numero de linea mas larga:   %d\n", linea_maxima);
+}
+
+static void mostrar_espacios_y_tab(
+    long long total_espacios,
+    long long total_tab
+) {
+    printf("\n========== ESPACIOS Y TABULACIONES ===========\n");
+    printf("Total de espacios:           %lld\n", total_espacios);
+    printf("Total de tabulaciones:       %lld\n", total_tab);
+}
+
+/* Presenta las nuevas estadisticas de comentarios. */
+static void mostrar_estadisticas_comentarios(
+    int lineas_comentario
+) {
+    printf("\n========== ANALISIS DE COMENTARIOS ===========\n");
+    printf("Lineas que contienen comentarios: %d\n",
+           lineas_comentario);
+}
+
+static void mostrar_resultados_propios(void) {
+    printf("\n========== RESULTADOS DEL ANALISIS ===========\n");
+
+    if (total_diagnosticos == 0) {
+        printf("No se detectaron errores propios del analizador.\n");
+        return;
+    }
+
+    for (int i = 0; i < total_diagnosticos; i++) {
+        Diagnostico *d = &diagnosticos[i];
+
+        printf("[%s] Linea %d, columna %d: %s\n",
+               d->severidad == ERROR ? "ERROR" : "ADVERTENCIA",
+               d->linea,
+               d->columna,
+               d->descripcion);
+    }
+}
+
+static void revisar_con_gcc(const char *archivo) {
+    printf("\n========== VERIFICACION CON GCC ==============\n");
+
+    pid_t proceso = fork();
+
+    if (proceso < 0) {
+        perror("No se pudo iniciar el proceso GCC");
+        return;
+    }
+
+    if (proceso == 0) {
+        execlp(
+            "gcc",
+            "gcc",
+            "-std=c11",
+            "-Wall",
+            "-Wextra",
+            "-Wpedantic",
+            "-fsyntax-only",
+            archivo,
+            (char *)NULL
+        );
+
+        perror("No se pudo ejecutar GCC");
+        _exit(127);
+    }
+
+    int estado;
+    if (waitpid(proceso, &estado, 0) < 0) {
+        perror("Error al esperar el proceso GCC");
+        return;
+    }
+
+    if (WIFEXITED(estado) && WEXITSTATUS(estado) == 0) {
+        printf("GCC no encontro errores de compilacion.\n");
+    } else {
+        printf("GCC reporto errores o no pudo completar la revision.\n");
+    }
+}
+
+static void mostrar_resumen_final(void) {
     int errores = 0;
     int advertencias = 0;
 
-    printf("\n============================================================\n");
-    printf("             RESULTADOS DEL ANALISIS PROPIO\n");
-    printf("============================================================\n");
-
-    for (indice = 0; indice < total_diagnosticos; indice++) {
-        const Diagnostico *actual = &diagnosticos[indice];
-
-        printf("\n[%s] %s\n",
-               actual->severidad == SEVERIDAD_ERROR
-                   ? "ERROR" : "ADVERTENCIA",
-               actual->categoria);
-
-        printf("  Ubicacion    : linea %d, columna %d\n",
-               actual->linea, actual->columna);
-        printf("  Descripcion  : %s\n", actual->descripcion);
-
-        if (actual->severidad == SEVERIDAD_ERROR) {
+    for (int i = 0; i < total_diagnosticos; i++) {
+        if (diagnosticos[i].severidad == ERROR) {
             errores++;
         } else {
             advertencias++;
         }
     }
 
-    if (total_diagnosticos == 0) {
-        printf("No se encontraron observaciones en las comprobaciones propias.\n");
-    }
+    printf("\n=============== RESUMEN FINAL =================\n");
+    printf("Errores detectados:       %d\n", errores);
+    printf("Advertencias detectadas:  %d\n", advertencias);
 
-    printf("\nResumen del analisis propio:\n");
-    printf("  Errores      : %d\n", errores);
-    printf("  Advertencias : %d\n", advertencias);
-}
-
-/* --------------------------------------------------------------------------
- * EXPLICACION DE DIAGNOSTICOS DE GCC
- * -------------------------------------------------------------------------- */
-
-static void explicar_diagnostico_gcc(const char *mensaje)
-{
-    if (strstr(mensaje, "undeclared") != NULL ||
-        strstr(mensaje, "was not declared") != NULL) {
-        printf("  Orientacion  : Comprueba si el identificador fue declarado "
-               "y si esta escrito correctamente.\n");
-    } else if (strstr(mensaje, "unused variable") != NULL) {
-        printf("  Orientacion  : La variable fue declarada, pero no se utiliza. "
-               "Usala o elimina su declaracion si no es necesaria.\n");
-    } else if (strstr(mensaje, "redefinition") != NULL) {
-        printf("  Orientacion  : Revisa si declaraste mas de una vez el mismo "
-               "identificador dentro del mismo ambito.\n");
-    } else if (strstr(mensaje, "conflicting types") != NULL) {
-        printf("  Orientacion  : Verifica que las declaraciones de la funcion "
-               "o variable utilicen tipos compatibles.\n");
-    } else if (strstr(mensaje, "format") != NULL) {
-        printf("  Orientacion  : Compara los especificadores de formato de "
-               "printf/scanf con los tipos de datos utilizados.\n");
-    } else if (strstr(mensaje, "implicit declaration") != NULL) {
-        printf("  Orientacion  : Incluye la cabecera correspondiente o declara "
-               "la funcion antes de llamarla.\n");
-    } else if (strstr(mensaje, "expected") != NULL) {
-        printf("  Orientacion  : Revisa los simbolos y la estructura de la "
-               "instruccion cerca de la ubicacion indicada.\n");
+    if (errores == 0 && advertencias == 0) {
+        printf("\nCODIGO CORRECTO\n");
     } else {
-        printf("  Orientacion  : Consulta el mensaje original de GCC y revisa "
-               "el codigo de esa linea y las cercanas.\n");
+        printf("\nSE DETECTARON OBSERVACIONES EN EL CODIGO\n");
     }
 }
 
-/* --------------------------------------------------------------------------
- * INTEGRACION CON GCC
- * -------------------------------------------------------------------------- */
-
-static int agregar_nombre_entre_comillas(
-    char *destino,
-    size_t capacidad,
-    size_t *usados,
-    const char *nombre)
-{
-    const char *caracter;
-
-    for (caracter = nombre; *caracter != '\0'; caracter++) {
-        if (*caracter == '\'') {
-            const char escape[] = "'\\''";
-            size_t longitud = sizeof escape - 1;
-
-            if (*usados + longitud >= capacidad) {
-                return 0;
-            }
-
-            memcpy(destino + *usados, escape, longitud);
-            *usados += longitud;
-        } else {
-            if (*usados + 1 >= capacidad) {
-                return 0;
-            }
-
-            destino[(*usados)++] = *caracter;
-        }
-    }
-
-    return 1;
-}
-
-static int revisar_con_gcc(
-    const char *nombre,
-    int *errores_gcc,
-    int *advertencias_gcc)
-{
-    char comando[MAX_NOMBRE * 4 + 1024];
-    char archivo_log[MAX_RUTA_GCC];
-    char linea_salida[2048];
-    size_t usados;
-    FILE *log;
-    int estado;
-    int total_notas = 0;
-
-    *errores_gcc = 0;
-    *advertencias_gcc = 0;
-
-    snprintf(
-        archivo_log, sizeof archivo_log,
-        "/tmp/analizador_gcc_%ld.log", (long)getpid());
-
-    usados = (size_t)snprintf(
-        comando, sizeof comando,
-        "gcc -std=c11 -Wall -Wextra -Wpedantic "
-        "-fsyntax-only -fdiagnostics-color=never "
-        "-fno-diagnostics-show-caret ");
-
-    if (usados >= sizeof comando ||
-        !agregar_nombre_entre_comillas(
-            comando, sizeof comando, &usados, nombre)) {
-        fprintf(stderr, "Error: el nombre del archivo es demasiado largo.\n");
-        return -1;
-    }
-
-    if (usados + strlen(" 2> ") + strlen(archivo_log) + 1 >=
-        sizeof comando) {
-        fprintf(stderr, "Error: no hay espacio para construir el comando GCC.\n");
-        return -1;
-    }
-
-    snprintf(
-        comando + usados, sizeof comando - usados,
-        " 2> %s", archivo_log);
-
-    printf("\n============================================================\n");
-    printf("                 REVISION CON GCC\n");
-    printf("============================================================\n");
-
-    fflush(stdout);
-    estado = system(comando);
-
-    if (estado == -1) {
-        fprintf(stderr, "No fue posible iniciar el proceso de GCC.\n");
-        remove(archivo_log);
-        return -1;
-    }
-
-    log = fopen(archivo_log, "r");
-
-    if (log == NULL) {
-        fprintf(stderr, "No fue posible abrir el registro de diagnosticos de GCC.\n");
-        remove(archivo_log);
-        return -1;
-    }
-
-    while (fgets(linea_salida, sizeof linea_salida, log) != NULL) {
-        char archivo_diag[MAX_RUTA_GCC];
-        char tipo[32];
-        char mensaje[MAX_MENSAJE_GCC];
-        int linea = 0;
-        int columna = 0;
-        char *fin;
-
-        if (sscanf(
-                linea_salida,
-                "%511[^:]:%d:%d: %31[^:]: %1023[^\n]",
-                archivo_diag, &linea, &columna, tipo, mensaje) == 5) {
-
-            fin = mensaje + strlen(mensaje);
-
-            while (fin > mensaje &&
-                   (fin[-1] == '\r' || fin[-1] == '\n')) {
-                *--fin = '\0';
-            }
-
-            if (strcmp(tipo, "note") == 0) {
-                printf("  Nota de GCC  : %s\n", mensaje);
-                total_notas++;
-                continue;
-            }
-
-            printf("\n[%s DEL COMPILADOR]\n",
-                   strcmp(tipo, "warning") == 0
-                       ? "ADVERTENCIA" : "ERROR");
-
-            printf("  Archivo      : %s\n", archivo_diag);
-            printf("  Ubicacion    : linea %d, columna %d\n",
-                   linea, columna);
-            printf("  Mensaje GCC  : %s\n", mensaje);
-
-            explicar_diagnostico_gcc(mensaje);
-
-            if (strcmp(tipo, "warning") == 0) {
-                (*advertencias_gcc)++;
-            } else if (strcmp(tipo, "error") == 0 ||
-                       strcmp(tipo, "fatal error") == 0) {
-                (*errores_gcc)++;
-            }
-        } else {
-            printf("%s", linea_salida);
-        }
-    }
-
-    fclose(log);
-    remove(archivo_log);
-
-    printf("\nResumen de GCC:\n");
-    printf("  Errores      : %d\n", *errores_gcc);
-    printf("  Advertencias : %d\n", *advertencias_gcc);
-
-    if (*errores_gcc == 0 && *advertencias_gcc == 0 &&
-        total_notas == 0 &&
-        WIFEXITED(estado) && WEXITSTATUS(estado) == 0) {
-        printf("  Estado       : sin errores ni advertencias.\n");
-    }
-
-    if (!WIFEXITED(estado)) {
-        return -1;
-    }
-
-    return WEXITSTATUS(estado);
-}
-
-/* --------------------------------------------------------------------------
- * RESUMEN GENERAL
- * -------------------------------------------------------------------------- */
-
-static int mostrar_resumen_final(
-    int errores_gcc,
-    int advertencias_gcc,
-    int resultado_gcc)
-{
-    size_t indice;
-    int errores_propios = 0;
-    int advertencias_propias = 0;
-    int errores_totales;
-    int advertencias_totales;
-
-    for (indice = 0; indice < total_diagnosticos; indice++) {
-        if (diagnosticos[indice].severidad == SEVERIDAD_ERROR) {
-            errores_propios++;
-        } else {
-            advertencias_propias++;
-        }
-    }
-
-    errores_totales = errores_propios + errores_gcc;
-    advertencias_totales = advertencias_propias + advertencias_gcc;
-
-    printf("\n============================================================\n");
-    printf("                    RESUMEN FINAL\n");
-    printf("============================================================\n");
-    printf("Errores del analizador propio : %d\n", errores_propios);
-    printf("Errores de GCC                : %d\n", errores_gcc);
-    printf("Advertencias propias          : %d\n", advertencias_propias);
-    printf("Advertencias de GCC           : %d\n", advertencias_gcc);
-    printf("------------------------------------------------------------\n");
-    printf("TOTAL DE ERRORES              : %d\n", errores_totales);
-    printf("TOTAL DE ADVERTENCIAS         : %d\n", advertencias_totales);
-
-    if (resultado_gcc == -1) {
-        printf("\nESTADO: NO SE PUDO COMPLETAR LA REVISION CON GCC.\n");
-        return EXIT_FAILURE;
-    }
-
-    if (errores_totales > 0 || resultado_gcc != 0) {
-        printf("\nESTADO: SE DETECTARON ERRORES. ES NECESARIO REVISAR EL CODIGO.\n");
-        return EXIT_FAILURE;
-    }
-
-    if (advertencias_totales > 0) {
-        printf("\nESTADO: ANALISIS COMPLETADO CON ADVERTENCIAS.\n");
-        return EXIT_SUCCESS;
-    }
-
-    printf("\nESTADO: ANALISIS COMPLETADO SIN ERRORES NI ADVERTENCIAS.\n");
-    return EXIT_SUCCESS;
-}
-
-/* --------------------------------------------------------------------------
- * FUNCION PRINCIPAL
- * -------------------------------------------------------------------------- */
-
-int main(void)
-{
-    FILE *archivo;
-    char nombre[MAX_NOMBRE];
+int main(void) {
+    char archivo[MAX_NOMBRE];
     char texto[MAX_LINEA];
 
-    int numero_linea = 0;
+    int total_lineas = 0;
     int lineas_vacias = 0;
     int lineas_con_contenido = 0;
+    int lineas_comentario = 0;
 
-    long long caracteres_totales = 0;
-    int longitud_linea_maxima = 0;
-    int numero_linea_maxima = 0;
+    int longitud_maxima = 0;
+    int linea_maxima = 0;
 
-    /* Contadores agregados en la parte 17. */
+    long long total_caracteres = 0;
     long long total_espacios = 0;
     long long total_tab = 0;
 
-    int errores_gcc = 0;
-    int advertencias_gcc = 0;
-    int resultado_gcc;
-    int resultado_final;
+    int dentro_bloque_comentario = 0;
 
-    printf("============================================================\n");
-    printf("              ANALIZADOR DE CODIGO FUENTE C\n");
-    printf("============================================================\n");
-    printf("Introduce el nombre del archivo .c que deseas analizar: ");
+    printf("===============================================\n");
+    printf("       ANALIZADOR DE CODIGO FUENTE EN C        \n");
+    printf("===============================================\n");
 
-    if (fgets(nombre, sizeof nombre, stdin) == NULL) {
-        fprintf(stderr, "\nError: no se pudo leer el nombre del archivo.\n");
-        return EXIT_FAILURE;
+    printf("\nIngrese el nombre del archivo .c: ");
+
+    if (fgets(archivo, sizeof(archivo), stdin) == NULL) {
+        printf("No se pudo leer el nombre del archivo.\n");
+        return 1;
     }
 
-    nombre[strcspn(nombre, "\r\n")] = '\0';
+    archivo[strcspn(archivo, "\n")] = '\0';
 
-    if (nombre[0] == '\0') {
-        fprintf(stderr, "Error: debes introducir un nombre de archivo.\n");
-        return EXIT_FAILURE;
+    if (strlen(archivo) == 0) {
+        printf("El nombre del archivo no puede estar vacio.\n");
+        return 1;
     }
 
-    archivo = fopen(nombre, "r");
+    FILE *entrada = fopen(archivo, "r");
 
-    if (archivo == NULL) {
-        fprintf(stderr, "Error: no se pudo abrir el archivo '%s'.\n", nombre);
-        perror("Detalle");
-        return EXIT_FAILURE;
+    if (entrada == NULL) {
+        perror("No se pudo abrir el archivo");
+        return 1;
     }
 
-    printf("\nArchivo seleccionado: %s\n", nombre);
-    printf("Iniciando comprobaciones lexicas y estructurales...\n");
+    printf("\nAnalizando archivo: %s\n", archivo);
 
-    /*
-     * Lee el archivo y recopila todas las estadisticas.
-     */
-    while (fgets(texto, sizeof texto, archivo) != NULL) {
-        int caracteres_linea;
+    while (fgets(texto, sizeof(texto), entrada) != NULL) {
+        total_lineas++;
 
-        numero_linea++;
+        int longitud = contar_caracteres_linea(texto);
+
+        total_caracteres += longitud;
 
         if (es_linea_vacia(texto)) {
             lineas_vacias++;
@@ -842,53 +481,61 @@ int main(void)
             lineas_con_contenido++;
         }
 
-        caracteres_linea = contar_caracteres_linea(texto);
-        caracteres_totales += caracteres_linea;
-
-        if (caracteres_linea > longitud_linea_maxima) {
-            longitud_linea_maxima = caracteres_linea;
-            numero_linea_maxima = numero_linea;
+        if (longitud > longitud_maxima) {
+            longitud_maxima = longitud;
+            linea_maxima = total_lineas;
         }
 
-        /* Cuenta espacios y tabulaciones de la linea actual. */
         contar_espacios_y_tabulaciones(
-            texto, &total_espacios, &total_tab);
+            texto,
+            &total_espacios,
+            &total_tab
+        );
 
-        analizar_linea(texto, numero_linea);
+        if (analizar_comentarios(
+                texto,
+                &dentro_bloque_comentario)) {
+            lineas_comentario++;
+        }
+
+        analizar_linea(texto, total_lineas);
     }
 
-    if (ferror(archivo)) {
-        fprintf(stderr, "Error: ocurrio un problema al leer el archivo.\n");
-        fclose(archivo);
-        return EXIT_FAILURE;
+    if (ferror(entrada)) {
+        printf("Ocurrio un error al leer el archivo.\n");
+        fclose(entrada);
+        return 1;
     }
 
-    fclose(archivo);
+    fclose(entrada);
 
-    /* Estadisticas generales de la parte 15. */
+    finalizar_analisis_lexico(total_lineas);
+
     mostrar_estadisticas_archivo(
-        numero_linea,
+        total_lineas,
         lineas_vacias,
-        lineas_con_contenido);
+        lineas_con_contenido
+    );
 
-    /* Metricas adicionales de la parte 16. */
     mostrar_metricas_adicionales(
-        caracteres_totales,
-        longitud_linea_maxima,
-        numero_linea_maxima);
+        total_caracteres,
+        longitud_maxima,
+        linea_maxima
+    );
 
-    /* Nuevas metricas de espacios y tabulaciones de la parte 17. */
-    mostrar_espacios_y_tab(total_espacios, total_tab);
+    mostrar_espacios_y_tab(
+        total_espacios,
+        total_tab
+    );
 
-    finalizar_analisis_lexico();
+    mostrar_estadisticas_comentarios(lineas_comentario);
 
     mostrar_resultados_propios();
 
-    resultado_gcc = revisar_con_gcc(
-        nombre, &errores_gcc, &advertencias_gcc);
+    revisar_con_gcc(archivo);
 
-    resultado_final = mostrar_resumen_final(
-        errores_gcc, advertencias_gcc, resultado_gcc);
+    mostrar_resumen_final();
 
-    return resultado_final;
+    return 0;
 }
+
