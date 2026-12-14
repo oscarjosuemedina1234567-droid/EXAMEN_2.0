@@ -6,7 +6,6 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-/* Limites de almacenamiento utilizados por el analizador. */
 #define MAX_NOMBRE          512
 #define MAX_LINEA           8192
 #define MAX_DIAGNOSTICOS    2000
@@ -15,13 +14,11 @@
 #define MAX_MENSAJE_GCC     1024
 #define MAX_RUTA_GCC        512
 
-/* Representa la severidad de un diagnostico. */
 typedef enum {
     SEVERIDAD_ERROR,
     SEVERIDAD_ADVERTENCIA
 } Severidad;
 
-/* Almacena la ubicacion y descripcion de una observacion. */
 typedef struct {
     int linea;
     int columna;
@@ -30,14 +27,12 @@ typedef struct {
     char descripcion[MAX_DESCRIPCION];
 } Diagnostico;
 
-/* Conserva la ubicacion de un delimitador que aun no se ha cerrado. */
 typedef struct {
     char simbolo;
     int linea;
     int columna;
 } Delimitador;
 
-/* Estado general del analisis propio. */
 static Diagnostico diagnosticos[MAX_DIAGNOSTICOS];
 static size_t total_diagnosticos = 0;
 
@@ -91,7 +86,6 @@ static int es_parte_identificador(char caracter)
     return isalnum((unsigned char)caracter) || caracter == '_';
 }
 
-/* Reconoce las palabras reservadas de C11. */
 static int es_palabra_reservada(const char *palabra)
 {
     static const char *const palabras[] = {
@@ -237,10 +231,7 @@ static void analizar_linea(const char *texto, int numero_linea)
 
             if (!cerrado) {
                 registrar_diagnostico(
-                    SEVERIDAD_ERROR,
-                    numero_linea,
-                    columna,
-                    "LEXICO",
+                    SEVERIDAD_ERROR, numero_linea, columna, "LEXICO",
                     comilla == '"'
                         ? "La cadena de texto no se cerro antes del fin de linea."
                         : "El literal de caracter no se cerro correctamente.");
@@ -292,7 +283,6 @@ static void analizar_linea(const char *texto, int numero_linea)
     }
 }
 
-/* Registra estructuras que permanecieron abiertas al finalizar el archivo. */
 static void finalizar_analisis_lexico(void)
 {
     char mensaje[MAX_DESCRIPCION];
@@ -396,19 +386,9 @@ static int comprobar_longitud_linea(
  * VALIDACION DE ARCHIVOS VACIOS Y ERRORES DE LECTURA
  * -------------------------------------------------------------------------- */
 
-/*
- * Comprueba si el archivo contiene informacion.
- *
- * Retorna:
- *  1: el archivo contiene informacion.
- *  0: el archivo esta vacio.
- * -1: ocurrio un error durante la comprobacion.
- */
 static int comprobar_archivo_vacio(FILE *archivo)
 {
-    int caracter;
-
-    caracter = fgetc(archivo);
+    int caracter = fgetc(archivo);
 
     if (caracter == EOF) {
         if (ferror(archivo)) {
@@ -425,29 +405,15 @@ static int comprobar_archivo_vacio(FILE *archivo)
     return 1;
 }
 
-/* Comprueba si el flujo presenta un error de lectura. */
 static int comprobar_error_lectura(FILE *archivo)
 {
-    if (ferror(archivo)) {
-        return 1;
-    }
-
-    return 0;
+    return ferror(archivo) != 0;
 }
 
 /* --------------------------------------------------------------------------
- * NUEVA FUNCIONALIDAD: VALIDACION DEL NOMBRE DE ARCHIVO
+ * VALIDACION DEL NOMBRE DE ARCHIVO
  * -------------------------------------------------------------------------- */
 
-/*
- * Lee el nombre del archivo y comprueba que no supere la capacidad
- * disponible en el arreglo.
- *
- * Retorna:
- *  1: nombre leido correctamente.
- *  0: no se pudo leer la entrada.
- * -1: el nombre introducido supera la capacidad permitida.
- */
 static int leer_nombre_archivo(char *nombre, size_t capacidad)
 {
     size_t longitud;
@@ -488,7 +454,7 @@ static int leer_nombre_archivo(char *nombre, size_t capacidad)
 }
 
 /* --------------------------------------------------------------------------
- * PRESENTACION DE RESULTADOS
+ * PRESENTACION DE RESULTADOS PROPIOS
  * -------------------------------------------------------------------------- */
 
 static void mostrar_resultados_propios(void)
@@ -529,7 +495,10 @@ static void mostrar_resultados_propios(void)
     printf("  Advertencias : %d\n", advertencias);
 }
 
-/* Presenta una explicacion orientativa para diagnosticos frecuentes de GCC. */
+/* --------------------------------------------------------------------------
+ * EXPLICACION DE DIAGNOSTICOS DE GCC
+ * -------------------------------------------------------------------------- */
+
 static void explicar_diagnostico_gcc(const char *mensaje)
 {
     if (strstr(mensaje, "undeclared") != NULL ||
@@ -595,7 +564,6 @@ static int agregar_nombre_entre_comillas(
     return 1;
 }
 
-/* Ejecuta GCC en modo de comprobacion sin generar un archivo ejecutable. */
 static int revisar_con_gcc(
     const char *nombre,
     int *errores_gcc,
@@ -721,8 +689,9 @@ static int revisar_con_gcc(
     printf("  Errores      : %d\n", *errores_gcc);
     printf("  Advertencias : %d\n", *advertencias_gcc);
 
-    if (*errores_gcc == 0 && *advertencias_gcc == 0 && total_notas == 0 &&
-        WIFEXITED(estado) && WEXITSTATUS(estado) == 0) {
+    if (*errores_gcc == 0 && *advertencias_gcc == 0 &&
+        total_notas == 0 && WIFEXITED(estado) &&
+        WEXITSTATUS(estado) == 0) {
         printf("  Estado       : sin errores ni advertencias.\n");
     }
 
@@ -734,10 +703,12 @@ static int revisar_con_gcc(
 }
 
 /* --------------------------------------------------------------------------
- * RESUMEN GENERAL
+ * RESUMEN GENERAL CON ESTADISTICAS
  * -------------------------------------------------------------------------- */
 
 static int mostrar_resumen_final(
+    const char *nombre,
+    int lineas_analizadas,
     int errores_gcc,
     int advertencias_gcc,
     int resultado_gcc)
@@ -760,8 +731,14 @@ static int mostrar_resumen_final(
     advertencias_totales = advertencias_propias + advertencias_gcc;
 
     printf("\n============================================================\n");
-    printf("                    RESUMEN FINAL\n");
+    printf("              RESUMEN FINAL DEL ANALISIS\n");
     printf("============================================================\n");
+
+    /* Nueva informacion estadistica del archivo analizado. */
+    printf("Archivo analizado             : %s\n", nombre);
+    printf("Total de lineas procesadas    : %d\n", lineas_analizadas);
+
+    printf("------------------------------------------------------------\n");
     printf("Errores del analizador propio : %d\n", errores_propios);
     printf("Errores de GCC                : %d\n", errores_gcc);
     printf("Advertencias propias          : %d\n", advertencias_propias);
@@ -790,7 +767,7 @@ static int mostrar_resumen_final(
 }
 
 /* --------------------------------------------------------------------------
- * VALIDACION DEL ARCHIVO DE ENTRADA
+ * VALIDACION DE LA EXTENSION DEL ARCHIVO
  * -------------------------------------------------------------------------- */
 
 static int validar_extension_c(const char *nombre)
@@ -839,9 +816,6 @@ int main(void)
     printf("============================================================\n");
     printf("Introduce el nombre del archivo .c que deseas analizar: ");
 
-    /*
-     * NUEVO: lee el nombre y comprueba que no exceda el buffer.
-     */
     estado_nombre = leer_nombre_archivo(nombre, sizeof nombre);
 
     if (estado_nombre == 0) {
@@ -879,7 +853,6 @@ int main(void)
         return EXIT_FAILURE;
     }
 
-    /* Verifica que el archivo tenga contenido antes de analizarlo. */
     estado_archivo = comprobar_archivo_vacio(archivo);
 
     if (estado_archivo == -1) {
@@ -905,7 +878,6 @@ int main(void)
     printf("\nArchivo seleccionado: %s\n", nombre);
     printf("Iniciando comprobaciones lexicas y estructurales...\n");
 
-    /* Lee cada linea y verifica que no exceda la capacidad del buffer. */
     while (fgets(texto, sizeof texto, archivo) != NULL) {
         numero_linea++;
 
@@ -926,7 +898,6 @@ int main(void)
         analizar_linea(texto, numero_linea);
     }
 
-    /* Verifica si el ciclo termino por un error de lectura. */
     if (comprobar_error_lectura(archivo)) {
         fprintf(
             stderr,
@@ -954,7 +925,11 @@ int main(void)
         nombre, &errores_gcc, &advertencias_gcc);
 
     resultado_final = mostrar_resumen_final(
-        errores_gcc, advertencias_gcc, resultado_gcc);
+        nombre,
+        numero_linea,
+        errores_gcc,
+        advertencias_gcc,
+        resultado_gcc);
 
     return resultado_final;
 }
