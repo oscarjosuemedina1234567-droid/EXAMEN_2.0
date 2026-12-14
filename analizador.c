@@ -53,7 +53,6 @@ static int columna_inicio_comentario = 0;
  * REGISTRO DE DIAGNOSTICOS
  * -------------------------------------------------------------------------- */
 
-/* Registra una observacion en el arreglo central. */
 static void registrar_diagnostico(
     Severidad severidad,
     int linea,
@@ -179,7 +178,6 @@ static void cerrar_delimitador(char simbolo, int linea, int columna)
  * ANALISIS LEXICO BASICO
  * -------------------------------------------------------------------------- */
 
-/* Examina una linea del archivo fuente. */
 static void analizar_linea(const char *texto, int numero_linea)
 {
     size_t posicion = 0;
@@ -336,14 +334,9 @@ static void finalizar_analisis_lexico(void)
 }
 
 /* --------------------------------------------------------------------------
- * NUEVA FUNCIONALIDAD: CONTROL DE LINEAS LARGAS
+ * CONTROL DE LINEAS LARGAS
  * -------------------------------------------------------------------------- */
 
-/*
- * Lee el resto de una linea cuando supera la capacidad del buffer.
- * Devuelve 1 si se encontro un exceso de longitud y 0 si la linea estaba
- * completa dentro del limite permitido.
- */
 static int descartar_resto_linea(FILE *archivo, int primer_caracter)
 {
     int caracter = primer_caracter;
@@ -355,12 +348,6 @@ static int descartar_resto_linea(FILE *archivo, int primer_caracter)
     return 1;
 }
 
-/*
- * Comprueba si una linea fue leida completamente.
- *
- * Si el buffer se llena, se consulta un caracter adicional para distinguir
- * entre una linea exactamente al limite y una linea demasiado larga.
- */
 static int comprobar_longitud_linea(
     FILE *archivo,
     const char *texto,
@@ -375,17 +362,14 @@ static int comprobar_longitud_linea(
 
     siguiente = fgetc(archivo);
 
-    /* EOF significa que era la ultima linea y estaba completa. */
     if (siguiente == EOF) {
         return 0;
     }
 
-    /* Acepta una linea cuyo salto de linea quedo fuera del buffer. */
     if (siguiente == '\n') {
         return 0;
     }
 
-    /* Tambien contempla archivos con terminacion CRLF. */
     if (siguiente == '\r') {
         int despues = fgetc(archivo);
 
@@ -407,6 +391,56 @@ static int comprobar_longitud_linea(
         "No se analizo su contenido para evitar resultados incompletos.");
 
     return 1;
+}
+
+/* --------------------------------------------------------------------------
+ * NUEVA FUNCIONALIDAD: VALIDACION DE ARCHIVOS VACIOS Y LECTURA
+ * -------------------------------------------------------------------------- */
+
+/*
+ * Comprueba si el archivo contiene informacion.
+ *
+ * Se lee el primer caracter para identificar archivos completamente vacios.
+ * Si existe contenido, se devuelve al flujo mediante ungetc para que pueda
+ * ser procesado normalmente por el analizador.
+ *
+ * Retorna:
+ *  1: el archivo contiene informacion.
+ *  0: el archivo esta vacio.
+ * -1: ocurrio un error durante la comprobacion.
+ */
+static int comprobar_archivo_vacio(FILE *archivo)
+{
+    int caracter;
+
+    caracter = fgetc(archivo);
+
+    if (caracter == EOF) {
+        if (ferror(archivo)) {
+            return -1;
+        }
+
+        return 0;
+    }
+
+    if (ungetc(caracter, archivo) == EOF) {
+        return -1;
+    }
+
+    return 1;
+}
+
+/*
+ * Comprueba si el flujo presenta un error de lectura.
+ * Permite mostrar un mensaje especifico en lugar de continuar el analisis.
+ */
+static int comprobar_error_lectura(FILE *archivo)
+{
+    if (ferror(archivo)) {
+        return 1;
+    }
+
+    return 0;
 }
 
 /* --------------------------------------------------------------------------
@@ -517,7 +551,7 @@ static int agregar_nombre_entre_comillas(
     return 1;
 }
 
-/* Ejecuta GCC en modo de comprobacion sin generar un ejecutable. */
+/* Ejecuta GCC en modo de comprobacion sin generar un archivo ejecutable. */
 static int revisar_con_gcc(
     const char *nombre,
     int *errores_gcc,
@@ -575,6 +609,7 @@ static int revisar_con_gcc(
     }
 
     log = fopen(archivo_log, "r");
+
     if (log == NULL) {
         fprintf(stderr, "No fue posible abrir el registro de diagnosticos de GCC.\n");
         remove(archivo_log);
@@ -595,6 +630,7 @@ static int revisar_con_gcc(
                 archivo_diag, &linea, &columna, tipo, mensaje) == 5) {
 
             fin = mensaje + strlen(mensaje);
+
             while (fin > mensaje &&
                    (fin[-1] == '\r' || fin[-1] == '\n')) {
                 *--fin = '\0';
@@ -609,9 +645,11 @@ static int revisar_con_gcc(
             printf("\n[%s DEL COMPILADOR]\n",
                    strcmp(tipo, "warning") == 0
                        ? "ADVERTENCIA" : "ERROR");
+
             printf("  Archivo      : %s\n", archivo_diag);
             printf("  Ubicacion    : linea %d, columna %d\n", linea, columna);
             printf("  Mensaje GCC  : %s\n", mensaje);
+
             explicar_diagnostico_gcc(mensaje);
 
             if (strcmp(tipo, "warning") == 0) {
@@ -623,6 +661,13 @@ static int revisar_con_gcc(
         } else {
             printf("%s", linea_salida);
         }
+    }
+
+    if (ferror(log)) {
+        fprintf(stderr, "Error al leer el registro de diagnosticos de GCC.\n");
+        fclose(log);
+        remove(archivo_log);
+        return -1;
     }
 
     fclose(log);
@@ -736,11 +781,13 @@ int main(void)
     FILE *archivo;
     char nombre[MAX_NOMBRE];
     char texto[MAX_LINEA];
+
     int numero_linea = 0;
     int errores_gcc = 0;
     int advertencias_gcc = 0;
     int resultado_gcc;
     int resultado_final;
+    int estado_archivo;
 
     printf("============================================================\n");
     printf("              ANALIZADOR DE CODIGO FUENTE C\n");
@@ -768,9 +815,35 @@ int main(void)
     }
 
     archivo = fopen(nombre, "r");
+
     if (archivo == NULL) {
         fprintf(stderr, "Error: no se pudo abrir el archivo '%s'.\n", nombre);
         perror("Detalle");
+        return EXIT_FAILURE;
+    }
+
+    /*
+     * NUEVO: verifica que el archivo tenga contenido antes de analizarlo.
+     */
+    estado_archivo = comprobar_archivo_vacio(archivo);
+
+    if (estado_archivo == -1) {
+        fprintf(
+            stderr,
+            "Error: no se pudo comprobar el contenido del archivo '%s'.\n",
+            nombre);
+        perror("Detalle de lectura");
+        fclose(archivo);
+        return EXIT_FAILURE;
+    }
+
+    if (estado_archivo == 0) {
+        fprintf(
+            stderr,
+            "\nError: el archivo '%s' esta vacio. "
+            "No hay codigo fuente para analizar.\n",
+            nombre);
+        fclose(archivo);
         return EXIT_FAILURE;
     }
 
@@ -779,15 +852,17 @@ int main(void)
 
     /*
      * Lee cada linea y verifica que no exceda la capacidad del buffer.
-     * Las lineas demasiado largas se descartan y se registran como errores.
      */
     while (fgets(texto, sizeof texto, archivo) != NULL) {
         numero_linea++;
 
         if (comprobar_longitud_linea(
                 archivo, texto, numero_linea)) {
-            if (ferror(archivo)) {
-                fprintf(stderr, "Error: problema al leer una linea extensa.\n");
+
+            if (comprobar_error_lectura(archivo)) {
+                fprintf(
+                    stderr,
+                    "Error: ocurrio un problema al descartar una linea extensa.\n");
                 fclose(archivo);
                 return EXIT_FAILURE;
             }
@@ -798,13 +873,27 @@ int main(void)
         analizar_linea(texto, numero_linea);
     }
 
-    if (ferror(archivo)) {
-        fprintf(stderr, "Error: ocurrio un problema al leer el archivo.\n");
+    /*
+     * NUEVO: verifica si el ciclo termino por un error de lectura.
+     */
+    if (comprobar_error_lectura(archivo)) {
+        fprintf(
+            stderr,
+            "Error: ocurrio un problema durante la lectura del archivo '%s'.\n",
+            nombre);
+        perror("Detalle de lectura");
         fclose(archivo);
         return EXIT_FAILURE;
     }
 
-    fclose(archivo);
+    if (fclose(archivo) != 0) {
+        fprintf(
+            stderr,
+            "Error: no se pudo cerrar correctamente el archivo '%s'.\n",
+            nombre);
+        perror("Detalle de cierre");
+        return EXIT_FAILURE;
+    }
 
     finalizar_analisis_lexico();
 
