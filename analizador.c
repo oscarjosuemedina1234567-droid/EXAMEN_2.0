@@ -11,6 +11,7 @@
  * 2. Revision de sintaxis mediante GCC.
  * 3. Estadisticas generales del archivo.
  * 4. Medicion de caracteres y longitud de lineas.
+ * 5. Conteo de espacios en blanco y tabulaciones.
  *
  * COMPILACION
  * -----------
@@ -370,12 +371,6 @@ static int es_linea_vacia(const char *texto)
  * MEDICION DE CARACTERES Y LONGITUD DE LINEAS - PARTE 16
  * -------------------------------------------------------------------------- */
 
-/*
- * Calcula la cantidad de caracteres de una linea.
- *
- * No cuenta los caracteres de salto de linea ni el retorno de carro
- * que puede aparecer en archivos con formato Windows.
- */
 static int contar_caracteres_linea(const char *texto)
 {
     size_t longitud = strlen(texto);
@@ -389,11 +384,6 @@ static int contar_caracteres_linea(const char *texto)
     return (int)longitud;
 }
 
-/*
- * Muestra las metricas adicionales del archivo.
- *
- * Los caracteres se contabilizan sin incluir los saltos de linea.
- */
 static void mostrar_metricas_adicionales(
     long long caracteres_totales,
     int longitud_linea_maxima,
@@ -415,6 +405,47 @@ static void mostrar_metricas_adicionales(
 
     printf("------------------------------------------------------------\n");
     printf("Medicion completada correctamente.\n");
+}
+
+/* --------------------------------------------------------------------------
+ * CONTEO DE ESPACIOS Y TABULACIONES - PARTE 17
+ * -------------------------------------------------------------------------- */
+
+/*
+ * Recorre una linea y contabiliza los espacios y tabulaciones.
+ *
+ * Los caracteres de salto de linea no se consideran en estas cantidades.
+ */
+static void contar_espacios_y_tabulaciones(
+    const char *texto,
+    long long *total_espacios,
+    long long *total_tab)
+{
+    size_t posicion;
+
+    for (posicion = 0; texto[posicion] != '\0'; posicion++) {
+        if (texto[posicion] == ' ') {
+            (*total_espacios)++;
+        } else if (texto[posicion] == '\t') {
+            (*total_tab)++;
+        }
+    }
+}
+
+/* Presenta las cantidades de espacios y tabulaciones encontradas. */
+static void mostrar_espacios_y_tab(
+    long long total_espacios,
+    long long total_tab)
+{
+    printf("\n============================================================\n");
+    printf("          DISTRIBUCION DE ESPACIOS EN BLANCO\n");
+    printf("============================================================\n");
+
+    printf("Espacios encontrados      : %lld\n", total_espacios);
+    printf("Tabulaciones encontradas  : %lld\n", total_tab);
+
+    printf("------------------------------------------------------------\n");
+    printf("Conteo de espacios completado correctamente.\n");
 }
 
 /* --------------------------------------------------------------------------
@@ -760,6 +791,10 @@ int main(void)
     int longitud_linea_maxima = 0;
     int numero_linea_maxima = 0;
 
+    /* Contadores agregados en la parte 17. */
+    long long total_espacios = 0;
+    long long total_tab = 0;
+
     int errores_gcc = 0;
     int advertencias_gcc = 0;
     int resultado_gcc;
@@ -794,7 +829,7 @@ int main(void)
     printf("Iniciando comprobaciones lexicas y estructurales...\n");
 
     /*
-     * Lee el archivo y recopila las estadisticas generales y adicionales.
+     * Lee el archivo y recopila todas las estadisticas.
      */
     while (fgets(texto, sizeof texto, archivo) != NULL) {
         int caracteres_linea;
@@ -807,15 +842,17 @@ int main(void)
             lineas_con_contenido++;
         }
 
-        /* Calcula los caracteres de la linea sin contar saltos de linea. */
         caracteres_linea = contar_caracteres_linea(texto);
         caracteres_totales += caracteres_linea;
 
-        /* Conserva la longitud maxima y el numero de linea correspondiente. */
         if (caracteres_linea > longitud_linea_maxima) {
             longitud_linea_maxima = caracteres_linea;
             numero_linea_maxima = numero_linea;
         }
+
+        /* Cuenta espacios y tabulaciones de la linea actual. */
+        contar_espacios_y_tabulaciones(
+            texto, &total_espacios, &total_tab);
 
         analizar_linea(texto, numero_linea);
     }
@@ -828,17 +865,20 @@ int main(void)
 
     fclose(archivo);
 
-    /* Presenta las estadisticas generales de la parte 15. */
+    /* Estadisticas generales de la parte 15. */
     mostrar_estadisticas_archivo(
         numero_linea,
         lineas_vacias,
         lineas_con_contenido);
 
-    /* Presenta las nuevas metricas agregadas en la parte 16. */
+    /* Metricas adicionales de la parte 16. */
     mostrar_metricas_adicionales(
         caracteres_totales,
         longitud_linea_maxima,
         numero_linea_maxima);
+
+    /* Nuevas metricas de espacios y tabulaciones de la parte 17. */
+    mostrar_espacios_y_tab(total_espacios, total_tab);
 
     finalizar_analisis_lexico();
 
