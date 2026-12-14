@@ -1,3 +1,27 @@
+/*
+ * ============================================================================
+ * PROYECTO : Analizador de codigo fuente en C
+ * ESTANDAR : C11
+ *
+ * DESCRIPCION
+ * ------------
+ * Herramienta educativa que examina un archivo fuente de C mediante dos
+ * mecanismos complementarios:
+ *
+ * 1. Analisis propio: revisa comentarios, literales y delimitadores.
+ * 2. GCC: comprueba la sintaxis y genera diagnosticos del compilador.
+ * 3. Estadisticas: contabiliza las lineas del archivo analizado.
+ *
+ * COMPILACION
+ * -----------
+ * gcc -std=c11 -Wall -Wextra -Wpedantic analizador.c -o analizador
+ *
+ * EJECUCION
+ * ---------
+ * ./analizador
+ * ============================================================================
+ */
+
 #include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -6,6 +30,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+/* Limites de almacenamiento utilizados por el analizador. */
 #define MAX_NOMBRE          512
 #define MAX_LINEA           8192
 #define MAX_DIAGNOSTICOS    2000
@@ -14,11 +39,13 @@
 #define MAX_MENSAJE_GCC     1024
 #define MAX_RUTA_GCC        512
 
+/* Representa la severidad de un diagnostico. */
 typedef enum {
     SEVERIDAD_ERROR,
     SEVERIDAD_ADVERTENCIA
 } Severidad;
 
+/* Almacena la ubicacion y descripcion de una observacion. */
 typedef struct {
     int linea;
     int columna;
@@ -27,12 +54,14 @@ typedef struct {
     char descripcion[MAX_DESCRIPCION];
 } Diagnostico;
 
+/* Conserva la ubicacion de un delimitador que aun no se ha cerrado. */
 typedef struct {
     char simbolo;
     int linea;
     int columna;
 } Delimitador;
 
+/* Estado general del analisis propio. */
 static Diagnostico diagnosticos[MAX_DIAGNOSTICOS];
 static size_t total_diagnosticos = 0;
 
@@ -231,7 +260,10 @@ static void analizar_linea(const char *texto, int numero_linea)
 
             if (!cerrado) {
                 registrar_diagnostico(
-                    SEVERIDAD_ERROR, numero_linea, columna, "LEXICO",
+                    SEVERIDAD_ERROR,
+                    numero_linea,
+                    columna,
+                    "LEXICO",
                     comilla == '"'
                         ? "La cadena de texto no se cerro antes del fin de linea."
                         : "El literal de caracter no se cerro correctamente.");
@@ -323,138 +355,56 @@ static void finalizar_analisis_lexico(void)
 }
 
 /* --------------------------------------------------------------------------
- * CONTROL DE LINEAS LARGAS
+ * ESTADISTICAS DEL ARCHIVO - PARTE 15
  * -------------------------------------------------------------------------- */
 
-static int descartar_resto_linea(FILE *archivo, int primer_caracter)
+/*
+ * Determina si una linea contiene unicamente espacios, tabulaciones
+ * u otros caracteres considerados espacios por la biblioteca de C.
+ */
+static int es_linea_vacia(const char *texto)
 {
-    int caracter = primer_caracter;
+    size_t posicion;
 
-    while (caracter != '\n' && caracter != EOF) {
-        caracter = fgetc(archivo);
-    }
-
-    return 1;
-}
-
-static int comprobar_longitud_linea(
-    FILE *archivo,
-    const char *texto,
-    int numero_linea)
-{
-    size_t longitud = strlen(texto);
-    int siguiente;
-
-    if (longitud == 0 || texto[longitud - 1] == '\n') {
-        return 0;
-    }
-
-    siguiente = fgetc(archivo);
-
-    if (siguiente == EOF) {
-        return 0;
-    }
-
-    if (siguiente == '\n') {
-        return 0;
-    }
-
-    if (siguiente == '\r') {
-        int despues = fgetc(archivo);
-
-        if (despues == '\n' || despues == EOF) {
+    for (posicion = 0; texto[posicion] != '\0'; posicion++) {
+        if (!isspace((unsigned char)texto[posicion])) {
             return 0;
         }
-
-        descartar_resto_linea(archivo, despues);
-    } else {
-        descartar_resto_linea(archivo, siguiente);
-    }
-
-    registrar_diagnostico(
-        SEVERIDAD_ERROR,
-        numero_linea,
-        MAX_LINEA,
-        "LECTURA",
-        "La linea supera la capacidad maxima de lectura. "
-        "No se analizo su contenido para evitar resultados incompletos.");
-
-    return 1;
-}
-
-/* --------------------------------------------------------------------------
- * VALIDACION DE ARCHIVOS VACIOS Y ERRORES DE LECTURA
- * -------------------------------------------------------------------------- */
-
-static int comprobar_archivo_vacio(FILE *archivo)
-{
-    int caracter = fgetc(archivo);
-
-    if (caracter == EOF) {
-        if (ferror(archivo)) {
-            return -1;
-        }
-
-        return 0;
-    }
-
-    if (ungetc(caracter, archivo) == EOF) {
-        return -1;
     }
 
     return 1;
 }
 
-static int comprobar_error_lectura(FILE *archivo)
+/*
+ * Presenta las estadisticas generales del archivo.
+ *
+ * Se muestran las lineas totales, las que contienen codigo o texto
+ * y las que se encuentran vacias.
+ */
+static void mostrar_estadisticas_archivo(
+    int lineas_totales,
+    int lineas_vacias,
+    int lineas_con_contenido)
 {
-    return ferror(archivo) != 0;
-}
+    printf("\n============================================================\n");
+    printf("              ESTADISTICAS DEL ARCHIVO\n");
+    printf("============================================================\n");
 
-/* --------------------------------------------------------------------------
- * VALIDACION DEL NOMBRE DE ARCHIVO
- * -------------------------------------------------------------------------- */
+    printf("Lineas totales          : %d\n", lineas_totales);
+    printf("Lineas con contenido   : %d\n", lineas_con_contenido);
+    printf("Lineas vacias           : %d\n", lineas_vacias);
 
-static int leer_nombre_archivo(char *nombre, size_t capacidad)
-{
-    size_t longitud;
-    int caracter;
+    printf("------------------------------------------------------------\n");
 
-    if (fgets(nombre, capacidad, stdin) == NULL) {
-        return 0;
-    }
-
-    longitud = strlen(nombre);
-
-    if (longitud > 0 && nombre[longitud - 1] == '\n') {
-        nombre[longitud - 1] = '\0';
-        return 1;
-    }
-
-    if (longitud > 0 && nombre[longitud - 1] == '\r') {
-        nombre[longitud - 1] = '\0';
-        caracter = getchar();
-
-        if (caracter == '\n' || caracter == EOF) {
-            return 1;
-        }
+    if (lineas_totales == 0) {
+        printf("El archivo no contiene lineas.\n");
     } else {
-        caracter = getchar();
-
-        if (caracter == '\n' || caracter == EOF) {
-            return 1;
-        }
+        printf("Estadisticas generadas correctamente.\n");
     }
-
-    while (caracter != '\n' && caracter != EOF) {
-        caracter = getchar();
-    }
-
-    nombre[0] = '\0';
-    return -1;
 }
 
 /* --------------------------------------------------------------------------
- * PRESENTACION DE RESULTADOS PROPIOS
+ * PRESENTACION DE RESULTADOS
  * -------------------------------------------------------------------------- */
 
 static void mostrar_resultados_propios(void)
@@ -659,7 +609,8 @@ static int revisar_con_gcc(
                        ? "ADVERTENCIA" : "ERROR");
 
             printf("  Archivo      : %s\n", archivo_diag);
-            printf("  Ubicacion    : linea %d, columna %d\n", linea, columna);
+            printf("  Ubicacion    : linea %d, columna %d\n",
+                   linea, columna);
             printf("  Mensaje GCC  : %s\n", mensaje);
 
             explicar_diagnostico_gcc(mensaje);
@@ -675,13 +626,6 @@ static int revisar_con_gcc(
         }
     }
 
-    if (ferror(log)) {
-        fprintf(stderr, "Error al leer el registro de diagnosticos de GCC.\n");
-        fclose(log);
-        remove(archivo_log);
-        return -1;
-    }
-
     fclose(log);
     remove(archivo_log);
 
@@ -690,8 +634,8 @@ static int revisar_con_gcc(
     printf("  Advertencias : %d\n", *advertencias_gcc);
 
     if (*errores_gcc == 0 && *advertencias_gcc == 0 &&
-        total_notas == 0 && WIFEXITED(estado) &&
-        WEXITSTATUS(estado) == 0) {
+        total_notas == 0 &&
+        WIFEXITED(estado) && WEXITSTATUS(estado) == 0) {
         printf("  Estado       : sin errores ni advertencias.\n");
     }
 
@@ -703,12 +647,10 @@ static int revisar_con_gcc(
 }
 
 /* --------------------------------------------------------------------------
- * RESUMEN GENERAL CON ESTADISTICAS
+ * RESUMEN GENERAL
  * -------------------------------------------------------------------------- */
 
 static int mostrar_resumen_final(
-    const char *nombre,
-    int lineas_analizadas,
     int errores_gcc,
     int advertencias_gcc,
     int resultado_gcc)
@@ -731,14 +673,8 @@ static int mostrar_resumen_final(
     advertencias_totales = advertencias_propias + advertencias_gcc;
 
     printf("\n============================================================\n");
-    printf("              RESUMEN FINAL DEL ANALISIS\n");
+    printf("                    RESUMEN FINAL\n");
     printf("============================================================\n");
-
-    /* Nueva informacion estadistica del archivo analizado. */
-    printf("Archivo analizado             : %s\n", nombre);
-    printf("Total de lineas procesadas    : %d\n", lineas_analizadas);
-
-    printf("------------------------------------------------------------\n");
     printf("Errores del analizador propio : %d\n", errores_propios);
     printf("Errores de GCC                : %d\n", errores_gcc);
     printf("Advertencias propias          : %d\n", advertencias_propias);
@@ -767,33 +703,6 @@ static int mostrar_resumen_final(
 }
 
 /* --------------------------------------------------------------------------
- * VALIDACION DE LA EXTENSION DEL ARCHIVO
- * -------------------------------------------------------------------------- */
-
-static int validar_extension_c(const char *nombre)
-{
-    const char *punto;
-    const char *separador;
-
-    punto = strrchr(nombre, '.');
-    separador = strrchr(nombre, '/');
-
-    if (punto == NULL) {
-        return 0;
-    }
-
-    if (separador != NULL && punto < separador) {
-        return 0;
-    }
-
-    if (punto[1] == '\0' || punto[2] != '\0') {
-        return 0;
-    }
-
-    return tolower((unsigned char)punto[1]) == 'c';
-}
-
-/* --------------------------------------------------------------------------
  * FUNCION PRINCIPAL
  * -------------------------------------------------------------------------- */
 
@@ -804,44 +713,28 @@ int main(void)
     char texto[MAX_LINEA];
 
     int numero_linea = 0;
+    int lineas_vacias = 0;
+    int lineas_con_contenido = 0;
+
     int errores_gcc = 0;
     int advertencias_gcc = 0;
     int resultado_gcc;
     int resultado_final;
-    int estado_archivo;
-    int estado_nombre;
 
     printf("============================================================\n");
     printf("              ANALIZADOR DE CODIGO FUENTE C\n");
     printf("============================================================\n");
     printf("Introduce el nombre del archivo .c que deseas analizar: ");
 
-    estado_nombre = leer_nombre_archivo(nombre, sizeof nombre);
-
-    if (estado_nombre == 0) {
+    if (fgets(nombre, sizeof nombre, stdin) == NULL) {
         fprintf(stderr, "\nError: no se pudo leer el nombre del archivo.\n");
         return EXIT_FAILURE;
     }
 
-    if (estado_nombre == -1) {
-        fprintf(
-            stderr,
-            "\nError: el nombre o la ruta del archivo supera "
-            "la capacidad maxima de %d caracteres.\n",
-            MAX_NOMBRE - 1);
-        return EXIT_FAILURE;
-    }
+    nombre[strcspn(nombre, "\r\n")] = '\0';
 
     if (nombre[0] == '\0') {
         fprintf(stderr, "Error: debes introducir un nombre de archivo.\n");
-        return EXIT_FAILURE;
-    }
-
-    if (!validar_extension_c(nombre)) {
-        fprintf(
-            stderr,
-            "Error: el archivo '%s' no tiene una extension .c valida.\n",
-            nombre);
         return EXIT_FAILURE;
     }
 
@@ -853,83 +746,52 @@ int main(void)
         return EXIT_FAILURE;
     }
 
-    estado_archivo = comprobar_archivo_vacio(archivo);
-
-    if (estado_archivo == -1) {
-        fprintf(
-            stderr,
-            "Error: no se pudo comprobar el contenido del archivo '%s'.\n",
-            nombre);
-        perror("Detalle de lectura");
-        fclose(archivo);
-        return EXIT_FAILURE;
-    }
-
-    if (estado_archivo == 0) {
-        fprintf(
-            stderr,
-            "\nError: el archivo '%s' esta vacio. "
-            "No hay codigo fuente para analizar.\n",
-            nombre);
-        fclose(archivo);
-        return EXIT_FAILURE;
-    }
-
     printf("\nArchivo seleccionado: %s\n", nombre);
     printf("Iniciando comprobaciones lexicas y estructurales...\n");
 
+    /*
+     * Lee el archivo y contabiliza sus lineas.
+     *
+     * Cada linea se clasifica como vacia o con contenido antes de enviarse
+     * al analizador lexico.
+     */
     while (fgets(texto, sizeof texto, archivo) != NULL) {
         numero_linea++;
 
-        if (comprobar_longitud_linea(
-                archivo, texto, numero_linea)) {
-
-            if (comprobar_error_lectura(archivo)) {
-                fprintf(
-                    stderr,
-                    "Error: ocurrio un problema al descartar una linea extensa.\n");
-                fclose(archivo);
-                return EXIT_FAILURE;
-            }
-
-            continue;
+        if (es_linea_vacia(texto)) {
+            lineas_vacias++;
+        } else {
+            lineas_con_contenido++;
         }
 
         analizar_linea(texto, numero_linea);
     }
 
-    if (comprobar_error_lectura(archivo)) {
-        fprintf(
-            stderr,
-            "Error: ocurrio un problema durante la lectura del archivo '%s'.\n",
-            nombre);
-        perror("Detalle de lectura");
+    if (ferror(archivo)) {
+        fprintf(stderr, "Error: ocurrio un problema al leer el archivo.\n");
         fclose(archivo);
         return EXIT_FAILURE;
     }
 
-    if (fclose(archivo) != 0) {
-        fprintf(
-            stderr,
-            "Error: no se pudo cerrar correctamente el archivo '%s'.\n",
-            nombre);
-        perror("Detalle de cierre");
-        return EXIT_FAILURE;
-    }
+    fclose(archivo);
 
+    /* Presenta las estadisticas agregadas durante la lectura. */
+    mostrar_estadisticas_archivo(
+        numero_linea,
+        lineas_vacias,
+        lineas_con_contenido);
+
+    /* Revisa comentarios y delimitadores que quedaron abiertos. */
     finalizar_analisis_lexico();
 
     mostrar_resultados_propios();
 
+    /* GCC complementa las comprobaciones propias del programa. */
     resultado_gcc = revisar_con_gcc(
         nombre, &errores_gcc, &advertencias_gcc);
 
     resultado_final = mostrar_resumen_final(
-        nombre,
-        numero_linea,
-        errores_gcc,
-        advertencias_gcc,
-        resultado_gcc);
+        errores_gcc, advertencias_gcc, resultado_gcc);
 
     return resultado_final;
 }
