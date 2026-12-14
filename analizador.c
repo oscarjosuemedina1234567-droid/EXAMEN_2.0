@@ -39,7 +39,6 @@ static Delimitador pila[8192];
 static int cima = -1;
 
 static int dentro_comentario_bloque = 0;
-static int comentario_sin_cerrar = 0;
 
 static void registrar_diagnostico(
     int linea,
@@ -97,7 +96,6 @@ static void contar_espacios_y_tabulaciones(
     }
 }
 
-/* Nueva función de la Parte 18. */
 static int analizar_comentarios(
     const char *texto,
     int *dentro_bloque
@@ -332,7 +330,6 @@ static void mostrar_espacios_y_tab(
     printf("Total de tabulaciones:       %lld\n", total_tab);
 }
 
-/* Presenta las nuevas estadisticas de comentarios. */
 static void mostrar_estadisticas_comentarios(
     int lineas_comentario
 ) {
@@ -388,6 +385,7 @@ static void revisar_con_gcc(const char *archivo) {
     }
 
     int estado;
+
     if (waitpid(proceso, &estado, 0) < 0) {
         perror("Error al esperar el proceso GCC");
         return;
@@ -421,6 +419,47 @@ static void mostrar_resumen_final(void) {
     } else {
         printf("\nSE DETECTARON OBSERVACIONES EN EL CODIGO\n");
     }
+}
+
+/* Nueva funcion de la Parte 19. */
+static void mostrar_reporte_general(
+    int total_lineas,
+    int lineas_vacias,
+    int lineas_con_contenido,
+    int lineas_comentario
+) {
+    double porcentaje_comentarios = 0.0;
+    double porcentaje_contenido = 0.0;
+
+    if (total_lineas > 0) {
+        porcentaje_comentarios =
+            (double)lineas_comentario * 100.0 / total_lineas;
+
+        porcentaje_contenido =
+            (double)lineas_con_contenido * 100.0 / total_lineas;
+    }
+
+    printf("\n===============================================\n");
+    printf("              REPORTE GENERAL FINAL            \n");
+    printf("===============================================\n");
+
+    printf("Total de lineas analizadas:       %d\n", total_lineas);
+    printf("Lineas vacias:                    %d\n", lineas_vacias);
+    printf("Lineas con contenido:             %d\n",
+           lineas_con_contenido);
+    printf("Lineas con comentarios:           %d\n",
+           lineas_comentario);
+
+    printf("\nPorcentaje de lineas con contenido: %.2f%%\n",
+           porcentaje_contenido);
+
+    printf("Porcentaje de lineas con comentarios: %.2f%%\n",
+           porcentaje_comentarios);
+
+    printf("\n-----------------------------------------------\n");
+    printf("El analisis del archivo ha finalizado.\n");
+    printf("Gracias por utilizar el analizador de codigo.\n");
+    printf("===============================================\n");
 }
 
 int main(void) {
@@ -535,6 +574,14 @@ int main(void) {
     revisar_con_gcc(archivo);
 
     mostrar_resumen_final();
+
+    /* Generacion del reporte general de la Parte 19. */
+    mostrar_reporte_general(
+        total_lineas,
+        lineas_vacias,
+        lineas_con_contenido,
+        lineas_comentario
+    );
 
     return 0;
 }
