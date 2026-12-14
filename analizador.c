@@ -1,4 +1,3 @@
-
 #include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -394,15 +393,11 @@ static int comprobar_longitud_linea(
 }
 
 /* --------------------------------------------------------------------------
- * NUEVA FUNCIONALIDAD: VALIDACION DE ARCHIVOS VACIOS Y LECTURA
+ * VALIDACION DE ARCHIVOS VACIOS Y ERRORES DE LECTURA
  * -------------------------------------------------------------------------- */
 
 /*
  * Comprueba si el archivo contiene informacion.
- *
- * Se lee el primer caracter para identificar archivos completamente vacios.
- * Si existe contenido, se devuelve al flujo mediante ungetc para que pueda
- * ser procesado normalmente por el analizador.
  *
  * Retorna:
  *  1: el archivo contiene informacion.
@@ -430,10 +425,7 @@ static int comprobar_archivo_vacio(FILE *archivo)
     return 1;
 }
 
-/*
- * Comprueba si el flujo presenta un error de lectura.
- * Permite mostrar un mensaje especifico en lugar de continuar el analisis.
- */
+/* Comprueba si el flujo presenta un error de lectura. */
 static int comprobar_error_lectura(FILE *archivo)
 {
     if (ferror(archivo)) {
@@ -441,6 +433,58 @@ static int comprobar_error_lectura(FILE *archivo)
     }
 
     return 0;
+}
+
+/* --------------------------------------------------------------------------
+ * NUEVA FUNCIONALIDAD: VALIDACION DEL NOMBRE DE ARCHIVO
+ * -------------------------------------------------------------------------- */
+
+/*
+ * Lee el nombre del archivo y comprueba que no supere la capacidad
+ * disponible en el arreglo.
+ *
+ * Retorna:
+ *  1: nombre leido correctamente.
+ *  0: no se pudo leer la entrada.
+ * -1: el nombre introducido supera la capacidad permitida.
+ */
+static int leer_nombre_archivo(char *nombre, size_t capacidad)
+{
+    size_t longitud;
+    int caracter;
+
+    if (fgets(nombre, capacidad, stdin) == NULL) {
+        return 0;
+    }
+
+    longitud = strlen(nombre);
+
+    if (longitud > 0 && nombre[longitud - 1] == '\n') {
+        nombre[longitud - 1] = '\0';
+        return 1;
+    }
+
+    if (longitud > 0 && nombre[longitud - 1] == '\r') {
+        nombre[longitud - 1] = '\0';
+        caracter = getchar();
+
+        if (caracter == '\n' || caracter == EOF) {
+            return 1;
+        }
+    } else {
+        caracter = getchar();
+
+        if (caracter == '\n' || caracter == EOF) {
+            return 1;
+        }
+    }
+
+    while (caracter != '\n' && caracter != EOF) {
+        caracter = getchar();
+    }
+
+    nombre[0] = '\0';
+    return -1;
 }
 
 /* --------------------------------------------------------------------------
@@ -788,18 +832,31 @@ int main(void)
     int resultado_gcc;
     int resultado_final;
     int estado_archivo;
+    int estado_nombre;
 
     printf("============================================================\n");
     printf("              ANALIZADOR DE CODIGO FUENTE C\n");
     printf("============================================================\n");
     printf("Introduce el nombre del archivo .c que deseas analizar: ");
 
-    if (fgets(nombre, sizeof nombre, stdin) == NULL) {
+    /*
+     * NUEVO: lee el nombre y comprueba que no exceda el buffer.
+     */
+    estado_nombre = leer_nombre_archivo(nombre, sizeof nombre);
+
+    if (estado_nombre == 0) {
         fprintf(stderr, "\nError: no se pudo leer el nombre del archivo.\n");
         return EXIT_FAILURE;
     }
 
-    nombre[strcspn(nombre, "\r\n")] = '\0';
+    if (estado_nombre == -1) {
+        fprintf(
+            stderr,
+            "\nError: el nombre o la ruta del archivo supera "
+            "la capacidad maxima de %d caracteres.\n",
+            MAX_NOMBRE - 1);
+        return EXIT_FAILURE;
+    }
 
     if (nombre[0] == '\0') {
         fprintf(stderr, "Error: debes introducir un nombre de archivo.\n");
@@ -822,9 +879,7 @@ int main(void)
         return EXIT_FAILURE;
     }
 
-    /*
-     * NUEVO: verifica que el archivo tenga contenido antes de analizarlo.
-     */
+    /* Verifica que el archivo tenga contenido antes de analizarlo. */
     estado_archivo = comprobar_archivo_vacio(archivo);
 
     if (estado_archivo == -1) {
@@ -850,9 +905,7 @@ int main(void)
     printf("\nArchivo seleccionado: %s\n", nombre);
     printf("Iniciando comprobaciones lexicas y estructurales...\n");
 
-    /*
-     * Lee cada linea y verifica que no exceda la capacidad del buffer.
-     */
+    /* Lee cada linea y verifica que no exceda la capacidad del buffer. */
     while (fgets(texto, sizeof texto, archivo) != NULL) {
         numero_linea++;
 
@@ -873,9 +926,7 @@ int main(void)
         analizar_linea(texto, numero_linea);
     }
 
-    /*
-     * NUEVO: verifica si el ciclo termino por un error de lectura.
-     */
+    /* Verifica si el ciclo termino por un error de lectura. */
     if (comprobar_error_lectura(archivo)) {
         fprintf(
             stderr,
@@ -907,4 +958,3 @@ int main(void)
 
     return resultado_final;
 }
-
