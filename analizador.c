@@ -1,4 +1,3 @@
-
 #include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -406,10 +405,6 @@ static void mostrar_resultados_propios(void)
     printf("  Advertencias : %d\n", advertencias);
 }
 
-/* --------------------------------------------------------------------------
- * PARTE 8: EXPLICACION DE DIAGNOSTICOS E INTEGRACION CON GCC
- * -------------------------------------------------------------------------- */
-
 /* Presenta una explicacion orientativa para diagnosticos frecuentes de GCC. */
 static void explicar_diagnostico_gcc(const char *mensaje)
 {
@@ -618,116 +613,173 @@ static int revisar_con_gcc(
 }
 
 /* --------------------------------------------------------------------------
- * PARTE 9: FUNCION PRINCIPAL Y CONTROL GENERAL DEL ANALISIS
+ * RESUMEN GENERAL
+ * -------------------------------------------------------------------------- */
+
+/* Cuenta y presenta el resultado combinado de ambos mecanismos. */
+static int mostrar_resumen_final(
+    int errores_gcc,
+    int advertencias_gcc,
+    int resultado_gcc)
+{
+    size_t indice;
+    int errores_propios = 0;
+    int advertencias_propias = 0;
+    int errores_totales;
+    int advertencias_totales;
+
+    for (indice = 0; indice < total_diagnosticos; indice++) {
+        if (diagnosticos[indice].severidad == SEVERIDAD_ERROR) {
+            errores_propios++;
+        } else {
+            advertencias_propias++;
+        }
+    }
+
+    errores_totales = errores_propios + errores_gcc;
+    advertencias_totales = advertencias_propias + advertencias_gcc;
+
+    printf("\n============================================================\n");
+    printf("                    RESUMEN FINAL\n");
+    printf("============================================================\n");
+    printf("Errores del analizador propio : %d\n", errores_propios);
+    printf("Errores de GCC                : %d\n", errores_gcc);
+    printf("Advertencias propias          : %d\n", advertencias_propias);
+    printf("Advertencias de GCC           : %d\n", advertencias_gcc);
+    printf("------------------------------------------------------------\n");
+    printf("TOTAL DE ERRORES              : %d\n", errores_totales);
+    printf("TOTAL DE ADVERTENCIAS         : %d\n", advertencias_totales);
+
+    if (resultado_gcc == -1) {
+        printf("\nESTADO: NO SE PUDO COMPLETAR LA REVISION CON GCC.\n");
+        return EXIT_FAILURE;
+    }
+
+    if (errores_totales > 0 || resultado_gcc != 0) {
+        printf("\nESTADO: SE DETECTARON ERRORES. ES NECESARIO REVISAR EL CODIGO.\n");
+        return EXIT_FAILURE;
+    }
+
+    if (advertencias_totales > 0) {
+        printf("\nESTADO: ANALISIS COMPLETADO CON ADVERTENCIAS.\n");
+        return EXIT_SUCCESS;
+    }
+
+    printf("\nESTADO: ANALISIS COMPLETADO SIN ERRORES NI ADVERTENCIAS.\n");
+    return EXIT_SUCCESS;
+}
+
+/* --------------------------------------------------------------------------
+ * VALIDACION DEL ARCHIVO DE ENTRADA
  * -------------------------------------------------------------------------- */
 
 /*
- * Coordina las etapas del analizador:
- * 1. Apertura y lectura del archivo fuente.
- * 2. Analisis lexico y reconocimiento de delimitadores.
- * 3. Presentacion de los resultados propios.
- * 4. Revision mediante el compilador GCC.
- * 5. Emision de un resultado general del programa.
+ * Comprueba que el nombre del archivo tenga la extension .c.
+ * La comparacion no distingue entre mayusculas y minusculas.
  */
-int main(int argc, char *argv[])
+static int validar_extension_c(const char *nombre)
+{
+    const char *punto;
+    const char *separador;
+
+    punto = strrchr(nombre, '.');
+    separador = strrchr(nombre, '/');
+
+    /* Verifica que exista un punto en el nombre del archivo. */
+    if (punto == NULL) {
+        return 0;
+    }
+
+    /* Evita considerar puntos pertenecientes a las carpetas. */
+    if (separador != NULL && punto < separador) {
+        return 0;
+    }
+
+    /* Comprueba que la extension sea exactamente .c o .C. */
+    if (punto[1] == '\0' || punto[2] != '\0') {
+        return 0;
+    }
+
+    return tolower((unsigned char)punto[1]) == 'c';
+}
+
+/* --------------------------------------------------------------------------
+ * FUNCION PRINCIPAL
+ * -------------------------------------------------------------------------- */
+
+int main(void)
 {
     FILE *archivo;
-    char linea[MAX_LINEA];
+    char nombre[MAX_NOMBRE];
+    char texto[MAX_LINEA];
     int numero_linea = 0;
     int errores_gcc = 0;
     int advertencias_gcc = 0;
     int resultado_gcc;
-    int errores_propios = 0;
-    size_t indice;
+    int resultado_final;
 
-    /* Verifica que se haya proporcionado un archivo fuente. */
-    if (argc != 2) {
-        fprintf(stderr,
-                "Uso: %s <archivo_fuente.c>\n",
-                argv[0]);
+    printf("============================================================\n");
+    printf("              ANALIZADOR DE CODIGO FUENTE C\n");
+    printf("============================================================\n");
+    printf("Introduce el nombre del archivo .c que deseas analizar: ");
+
+    if (fgets(nombre, sizeof nombre, stdin) == NULL) {
+        fprintf(stderr, "\nError: no se pudo leer el nombre del archivo.\n");
         return EXIT_FAILURE;
     }
 
-    /* Intenta abrir el archivo que sera analizado. */
-    archivo = fopen(argv[1], "r");
+    /* Elimina el salto de linea y el retorno de carro, si existen. */
+    nombre[strcspn(nombre, "\r\n")] = '\0';
 
+    if (nombre[0] == '\0') {
+        fprintf(stderr, "Error: debes introducir un nombre de archivo.\n");
+        return EXIT_FAILURE;
+    }
+
+    /* Comprueba que el archivo seleccionado sea de codigo fuente C. */
+    if (!validar_extension_c(nombre)) {
+        fprintf(
+            stderr,
+            "Error: el archivo '%s' no tiene una extension .c valida.\n",
+            nombre);
+        return EXIT_FAILURE;
+    }
+
+    archivo = fopen(nombre, "r");
     if (archivo == NULL) {
-        fprintf(stderr,
-                "Error: no fue posible abrir el archivo '%s'.\n",
-                argv[1]);
+        fprintf(stderr, "Error: no se pudo abrir el archivo '%s'.\n", nombre);
         perror("Detalle");
         return EXIT_FAILURE;
     }
 
-    printf("\n============================================================\n");
-    printf("          ANALIZADOR PROFESIONAL DE CODIGO C\n");
-    printf("============================================================\n");
-    printf("Archivo analizado: %s\n", argv[1]);
+    printf("\nArchivo seleccionado: %s\n", nombre);
+    printf("Iniciando comprobaciones lexicas y estructurales...\n");
 
-    /* Lee el archivo y analiza cada linea individualmente. */
-    while (fgets(linea, sizeof linea, archivo) != NULL) {
+    /* Lee el archivo y envia cada linea al analizador propio. */
+    while (fgets(texto, sizeof texto, archivo) != NULL) {
         numero_linea++;
-        analizar_linea(linea, numero_linea);
+        analizar_linea(texto, numero_linea);
     }
 
-    /* Comprueba si ocurrio algun problema durante la lectura. */
     if (ferror(archivo)) {
-        fprintf(stderr,
-                "\nError: ocurrio un problema durante la lectura del archivo.\n");
+        fprintf(stderr, "Error: ocurrio un problema al leer el archivo.\n");
         fclose(archivo);
         return EXIT_FAILURE;
     }
 
     fclose(archivo);
 
-    /* Finaliza la comprobacion de estructuras que quedaron abiertas. */
+    /* Revisa comentarios y delimitadores que quedaron abiertos. */
     finalizar_analisis_lexico();
 
-    /* Presenta los resultados obtenidos por el analizador propio. */
     mostrar_resultados_propios();
 
-    /* Cuenta los errores encontrados durante el analisis propio. */
-    for (indice = 0; indice < total_diagnosticos; indice++) {
-        if (diagnosticos[indice].severidad == SEVERIDAD_ERROR) {
-            errores_propios++;
-        }
-    }
-
-    /* Ejecuta la revision mediante GCC. */
+    /* GCC complementa las comprobaciones propias del programa. */
     resultado_gcc = revisar_con_gcc(
-        argv[1],
-        &errores_gcc,
-        &advertencias_gcc);
+        nombre, &errores_gcc, &advertencias_gcc);
 
-    /* Presenta una conclusion general del proceso de analisis. */
-    printf("\n============================================================\n");
-    printf("                  RESULTADO GENERAL\n");
-    printf("============================================================\n");
+    resultado_final = mostrar_resumen_final(
+        errores_gcc, advertencias_gcc, resultado_gcc);
 
-    if (resultado_gcc == -1) {
-        printf("No fue posible completar la revision con GCC.\n");
-        return EXIT_FAILURE;
-    }
-
-    if (errores_propios == 0 && errores_gcc == 0) {
-        if (advertencias_gcc == 0) {
-            printf("\n              CODIGO CORRECTO\n");
-            printf("No se detectaron errores ni advertencias.\n");
-        } else {
-            printf("\n          CODIGO SIN ERRORES\n");
-            printf("Se encontraron advertencias que deben revisarse.\n");
-        }
-    } else {
-        printf("\n          CODIGO CON ERRORES\n");
-        printf("Se encontraron problemas que deben corregirse.\n");
-    }
-
-    printf("\n============================================================\n");
-    printf("              FIN DEL ANALISIS\n");
-    printf("============================================================\n");
-
-    /* Devuelve un estado que indica el resultado de la ejecucion. */
-    return (errores_propios > 0 || errores_gcc > 0)
-           ? EXIT_FAILURE : EXIT_SUCCESS;
+    return resultado_final;
 }
-
