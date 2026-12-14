@@ -617,3 +617,117 @@ static int revisar_con_gcc(
     return WEXITSTATUS(estado);
 }
 
+/* --------------------------------------------------------------------------
+ * PARTE 9: FUNCION PRINCIPAL Y CONTROL GENERAL DEL ANALISIS
+ * -------------------------------------------------------------------------- */
+
+/*
+ * Coordina las etapas del analizador:
+ * 1. Apertura y lectura del archivo fuente.
+ * 2. Analisis lexico y reconocimiento de delimitadores.
+ * 3. Presentacion de los resultados propios.
+ * 4. Revision mediante el compilador GCC.
+ * 5. Emision de un resultado general del programa.
+ */
+int main(int argc, char *argv[])
+{
+    FILE *archivo;
+    char linea[MAX_LINEA];
+    int numero_linea = 0;
+    int errores_gcc = 0;
+    int advertencias_gcc = 0;
+    int resultado_gcc;
+    int errores_propios = 0;
+    size_t indice;
+
+    /* Verifica que se haya proporcionado un archivo fuente. */
+    if (argc != 2) {
+        fprintf(stderr,
+                "Uso: %s <archivo_fuente.c>\n",
+                argv[0]);
+        return EXIT_FAILURE;
+    }
+
+    /* Intenta abrir el archivo que sera analizado. */
+    archivo = fopen(argv[1], "r");
+
+    if (archivo == NULL) {
+        fprintf(stderr,
+                "Error: no fue posible abrir el archivo '%s'.\n",
+                argv[1]);
+        perror("Detalle");
+        return EXIT_FAILURE;
+    }
+
+    printf("\n============================================================\n");
+    printf("          ANALIZADOR PROFESIONAL DE CODIGO C\n");
+    printf("============================================================\n");
+    printf("Archivo analizado: %s\n", argv[1]);
+
+    /* Lee el archivo y analiza cada linea individualmente. */
+    while (fgets(linea, sizeof linea, archivo) != NULL) {
+        numero_linea++;
+        analizar_linea(linea, numero_linea);
+    }
+
+    /* Comprueba si ocurrio algun problema durante la lectura. */
+    if (ferror(archivo)) {
+        fprintf(stderr,
+                "\nError: ocurrio un problema durante la lectura del archivo.\n");
+        fclose(archivo);
+        return EXIT_FAILURE;
+    }
+
+    fclose(archivo);
+
+    /* Finaliza la comprobacion de estructuras que quedaron abiertas. */
+    finalizar_analisis_lexico();
+
+    /* Presenta los resultados obtenidos por el analizador propio. */
+    mostrar_resultados_propios();
+
+    /* Cuenta los errores encontrados durante el analisis propio. */
+    for (indice = 0; indice < total_diagnosticos; indice++) {
+        if (diagnosticos[indice].severidad == SEVERIDAD_ERROR) {
+            errores_propios++;
+        }
+    }
+
+    /* Ejecuta la revision mediante GCC. */
+    resultado_gcc = revisar_con_gcc(
+        argv[1],
+        &errores_gcc,
+        &advertencias_gcc);
+
+    /* Presenta una conclusion general del proceso de analisis. */
+    printf("\n============================================================\n");
+    printf("                  RESULTADO GENERAL\n");
+    printf("============================================================\n");
+
+    if (resultado_gcc == -1) {
+        printf("No fue posible completar la revision con GCC.\n");
+        return EXIT_FAILURE;
+    }
+
+    if (errores_propios == 0 && errores_gcc == 0) {
+        if (advertencias_gcc == 0) {
+            printf("\n              CODIGO CORRECTO\n");
+            printf("No se detectaron errores ni advertencias.\n");
+        } else {
+            printf("\n          CODIGO SIN ERRORES\n");
+            printf("Se encontraron advertencias que deben revisarse.\n");
+        }
+    } else {
+        printf("\n          CODIGO CON ERRORES\n");
+        printf("Se encontraron problemas que deben corregirse.\n");
+    }
+
+    printf("\n============================================================\n");
+    printf("              FIN DEL ANALISIS\n");
+    printf("============================================================\n");
+
+    /* Devuelve un estado que indica el resultado de la ejecucion. */
+    return (errores_propios > 0 || errores_gcc > 0)
+           ? EXIT_FAILURE : EXIT_SUCCESS;
+}
+
