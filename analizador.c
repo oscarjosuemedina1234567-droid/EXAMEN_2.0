@@ -5,12 +5,12 @@
  *
  * DESCRIPCION
  * ------------
- * Herramienta educativa que examina un archivo fuente de C mediante dos
- * mecanismos complementarios:
+ * Herramienta educativa que examina un archivo fuente de C mediante:
  *
- * 1. Analisis propio: revisa comentarios, literales y delimitadores.
- * 2. GCC: comprueba la sintaxis y genera diagnosticos del compilador.
- * 3. Estadisticas: contabiliza las lineas del archivo analizado.
+ * 1. Analisis propio de comentarios, literales y delimitadores.
+ * 2. Revision de sintaxis mediante GCC.
+ * 3. Estadisticas generales del archivo.
+ * 4. Medicion de caracteres y longitud de lineas.
  *
  * COMPILACION
  * -----------
@@ -30,7 +30,6 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-/* Limites de almacenamiento utilizados por el analizador. */
 #define MAX_NOMBRE          512
 #define MAX_LINEA           8192
 #define MAX_DIAGNOSTICOS    2000
@@ -39,13 +38,11 @@
 #define MAX_MENSAJE_GCC     1024
 #define MAX_RUTA_GCC        512
 
-/* Representa la severidad de un diagnostico. */
 typedef enum {
     SEVERIDAD_ERROR,
     SEVERIDAD_ADVERTENCIA
 } Severidad;
 
-/* Almacena la ubicacion y descripcion de una observacion. */
 typedef struct {
     int linea;
     int columna;
@@ -54,14 +51,12 @@ typedef struct {
     char descripcion[MAX_DESCRIPCION];
 } Diagnostico;
 
-/* Conserva la ubicacion de un delimitador que aun no se ha cerrado. */
 typedef struct {
     char simbolo;
     int linea;
     int columna;
 } Delimitador;
 
-/* Estado general del analisis propio. */
 static Diagnostico diagnosticos[MAX_DIAGNOSTICOS];
 static size_t total_diagnosticos = 0;
 
@@ -358,10 +353,6 @@ static void finalizar_analisis_lexico(void)
  * ESTADISTICAS DEL ARCHIVO - PARTE 15
  * -------------------------------------------------------------------------- */
 
-/*
- * Determina si una linea contiene unicamente espacios, tabulaciones
- * u otros caracteres considerados espacios por la biblioteca de C.
- */
 static int es_linea_vacia(const char *texto)
 {
     size_t posicion;
@@ -375,12 +366,61 @@ static int es_linea_vacia(const char *texto)
     return 1;
 }
 
+/* --------------------------------------------------------------------------
+ * MEDICION DE CARACTERES Y LONGITUD DE LINEAS - PARTE 16
+ * -------------------------------------------------------------------------- */
+
 /*
- * Presenta las estadisticas generales del archivo.
+ * Calcula la cantidad de caracteres de una linea.
  *
- * Se muestran las lineas totales, las que contienen codigo o texto
- * y las que se encuentran vacias.
+ * No cuenta los caracteres de salto de linea ni el retorno de carro
+ * que puede aparecer en archivos con formato Windows.
  */
+static int contar_caracteres_linea(const char *texto)
+{
+    size_t longitud = strlen(texto);
+
+    while (longitud > 0 &&
+           (texto[longitud - 1] == '\n' ||
+            texto[longitud - 1] == '\r')) {
+        longitud--;
+    }
+
+    return (int)longitud;
+}
+
+/*
+ * Muestra las metricas adicionales del archivo.
+ *
+ * Los caracteres se contabilizan sin incluir los saltos de linea.
+ */
+static void mostrar_metricas_adicionales(
+    long long caracteres_totales,
+    int longitud_linea_maxima,
+    int numero_linea_maxima)
+{
+    printf("\n============================================================\n");
+    printf("             METRICAS ADICIONALES DEL ARCHIVO\n");
+    printf("============================================================\n");
+
+    printf("Caracteres totales       : %lld\n", caracteres_totales);
+    printf("Longitud de linea maxima : %d caracteres\n",
+           longitud_linea_maxima);
+
+    if (numero_linea_maxima > 0) {
+        printf("Linea mas extensa        : %d\n", numero_linea_maxima);
+    } else {
+        printf("Linea mas extensa        : No disponible\n");
+    }
+
+    printf("------------------------------------------------------------\n");
+    printf("Medicion completada correctamente.\n");
+}
+
+/* --------------------------------------------------------------------------
+ * ESTADISTICAS GENERALES DEL ARCHIVO
+ * -------------------------------------------------------------------------- */
+
 static void mostrar_estadisticas_archivo(
     int lineas_totales,
     int lineas_vacias,
@@ -716,6 +756,10 @@ int main(void)
     int lineas_vacias = 0;
     int lineas_con_contenido = 0;
 
+    long long caracteres_totales = 0;
+    int longitud_linea_maxima = 0;
+    int numero_linea_maxima = 0;
+
     int errores_gcc = 0;
     int advertencias_gcc = 0;
     int resultado_gcc;
@@ -750,18 +794,27 @@ int main(void)
     printf("Iniciando comprobaciones lexicas y estructurales...\n");
 
     /*
-     * Lee el archivo y contabiliza sus lineas.
-     *
-     * Cada linea se clasifica como vacia o con contenido antes de enviarse
-     * al analizador lexico.
+     * Lee el archivo y recopila las estadisticas generales y adicionales.
      */
     while (fgets(texto, sizeof texto, archivo) != NULL) {
+        int caracteres_linea;
+
         numero_linea++;
 
         if (es_linea_vacia(texto)) {
             lineas_vacias++;
         } else {
             lineas_con_contenido++;
+        }
+
+        /* Calcula los caracteres de la linea sin contar saltos de linea. */
+        caracteres_linea = contar_caracteres_linea(texto);
+        caracteres_totales += caracteres_linea;
+
+        /* Conserva la longitud maxima y el numero de linea correspondiente. */
+        if (caracteres_linea > longitud_linea_maxima) {
+            longitud_linea_maxima = caracteres_linea;
+            numero_linea_maxima = numero_linea;
         }
 
         analizar_linea(texto, numero_linea);
@@ -775,18 +828,22 @@ int main(void)
 
     fclose(archivo);
 
-    /* Presenta las estadisticas agregadas durante la lectura. */
+    /* Presenta las estadisticas generales de la parte 15. */
     mostrar_estadisticas_archivo(
         numero_linea,
         lineas_vacias,
         lineas_con_contenido);
 
-    /* Revisa comentarios y delimitadores que quedaron abiertos. */
+    /* Presenta las nuevas metricas agregadas en la parte 16. */
+    mostrar_metricas_adicionales(
+        caracteres_totales,
+        longitud_linea_maxima,
+        numero_linea_maxima);
+
     finalizar_analisis_lexico();
 
     mostrar_resultados_propios();
 
-    /* GCC complementa las comprobaciones propias del programa. */
     resultado_gcc = revisar_con_gcc(
         nombre, &errores_gcc, &advertencias_gcc);
 
